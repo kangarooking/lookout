@@ -1,4 +1,4 @@
-语音监工 (Lookout)
+语音监工 (lookout)
 
 Includes software from TapQ
 Copyright 2026 spaceamoeba_t
@@ -6,7 +6,7 @@ https://github.com/spaceamoeba-t/tapq
 Distributed under the Apache License, Version 2.0.
 See Vendor/TapQ/NOTICE and docs/TapQ.md for details.
 
-The kangaroo artwork, its 3D likeness and the Lookout wordmark are separate
+The kangaroo artwork, its 3D likeness and the lookout wordmark are separate
 brand assets outside the source code license. See ASSETS.md.
 
 LookoutUI uses the sun, moon, file, checkbox, volume-x and arrow-right glyphs

@@ -1,12 +1,12 @@
-# Lookout 项目资源
+# lookout 项目资源
 
 源代码采用 [Apache License 2.0](LICENSE)。[NOTICE](NOTICE) 列出第三方作品及随附的许可文件。
 
-袋鼠形象和 Lookout 字标由项目方提供。仓库保留这组资源，供查看、编译和运行 Lookout 使用。源代码许可不包括这些品牌资源，也不授予商标权。
+袋鼠形象和 lookout 字标由项目方提供。仓库保留这组资源，供查看、编译和运行 lookout 使用。源代码许可不包括这些品牌资源，也不授予商标权。
 
 - `Resources/Kangaroo.rig` 是桌宠模型和动画数据。
 - `Resources/LookoutUI/Companion.png` 是语音页里的袋鼠。
-- `Resources/LookoutUI/Wordmark.png` 是 Lookout 字标。
+- `Resources/LookoutUI/Wordmark.png` 是 lookout 字标。
 
 如果需要在自己的产品中使用这些品牌资源，请向权利人另行确认授权。模型制作说明见 [Tools/Roo](Tools/Roo/README.md)。
 
