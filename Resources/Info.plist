@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>zh-Hans</string>
+	<key>CFBundleDisplayName</key>
+	<string>语音监工</string>
+	<key>CFBundleExecutable</key>
+	<string>Lookout</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon.icns</string>
+	<key>CFBundleIdentifier</key>
+	<string>cn.lookout.agent</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>语音监工</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.8.2</string>
+	<key>CFBundleSupportedPlatforms</key>
+	<array>
+		<string>MacOSX</string>
+	</array>
+	<key>CFBundleVersion</key>
+	<string>27</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.developer-tools</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<key>LSUIElement</key>
+	<false/>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>当你手动开启摄像头或用语音要求查看自己或周围时，Lookout 将摄像头画面实时发给 MOSS。关闭摄像头或结束监听即可停止。</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>在你要求听电脑声音时，Lookout 将其他应用的声音实时发给 MOSS。可以随时关闭系统音频。</string>
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>按你的选择，Lookout 将主屏幕截图、实时画面或系统音频发给 MOSS。只听系统音频时不发送画面。</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>开启语音后，语音监工会将麦克风音频实时发送到 MOSS 云服务，用来听取你的指令、给 Agent 派任务并回答问题。你可以随时关闭语音。</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>NSRequiresAquaSystemAppearance</key>
+	<false/>
+</dict>
+</plist>

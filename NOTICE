@@ -1,0 +1,22 @@
+语音监工 (Lookout)
+
+Includes software from TapQ
+Copyright 2026 spaceamoeba_t
+https://github.com/spaceamoeba-t/tapq
+Distributed under the Apache License, Version 2.0.
+See Vendor/TapQ/NOTICE and docs/TapQ.md for details.
+
+The kangaroo artwork, its 3D likeness and the Lookout wordmark are separate
+brand assets outside the source code license. See ASSETS.md.
+
+LookoutUI uses the sun, moon, file, checkbox, volume-x and arrow-right glyphs
+from Pixelarticons 1.8.1 by Gerrit Halfmann (MIT).
+https://github.com/halfmage/pixelarticons
+See Resources/LookoutUI/Pixelarticons-LICENSE.txt.
+
+Includes the 16 kHz Silero VAD model, version 6.2.0
+Copyright (c) 2020-present Silero Team
+https://github.com/snakers4/silero-vad
+Converted to a flat parameter layout by Tools/ExportSilero.py.
+Distributed under the MIT License. See Resources/Silero-LICENSE.txt (in
+the application bundle, Contents/Resources/Silero-LICENSE.txt).
