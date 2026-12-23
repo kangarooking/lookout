@@ -12,11 +12,13 @@
 
 ### Give your AI agents work by voice and hear back from a kangaroo on your Mac
 
-[![lookout 0.8.2](https://img.shields.io/badge/lookout-v0.8.2-d9ef3c?labelColor=171717)](./docs/Guide.md)
+[![lookout 0.8.4 (build 30)](https://img.shields.io/badge/lookout-v0.8.4%20build%2030-d9ef3c?labelColor=171717)](./docs/Guide.md)
 [![macOS 14+](https://img.shields.io/badge/macOS-14%2B-383838)](./scripts/build-app.sh)
 [![Swift 6](https://img.shields.io/badge/Swift-6-f05138)](./Package.swift)
 [![MOSS-Live 1.1](https://img.shields.io/badge/MOSS--Live-1.1-3264C8)](./docs/MOSS.md)
-[![Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-467250)](./LICENSE)
+[![Code · Apache 2.0](https://img.shields.io/badge/Code-Apache_2.0-467250)](./LICENSE)
+
+[**Kangaroo and logos · separate terms**](./ASSETS.md)
 
 **Ask Codex to draw a dragon and Antigravity to check the news. When either needs you, the kangaroo speaks up.**
 
@@ -35,7 +37,9 @@ The app uses a Chinese interface and is designed for spoken Mandarin. Try these 
 > “让它只看 AI 相关的，附上原文链接。”<br>
 > Ask it to focus on AI and include links to the original stories.
 
-The first two requests start separate tasks. The third updates the news search. You can also refer back to the drawing by asking for a gold dragon, or use a task number when several jobs sound alike.
+The first two requests start separate tasks. MOSS-Live 1.1 uses the conversation and task status to work out who “it” refers to. The third request goes to Antigravity as a follow-up to the news search. You can switch back to the drawing by asking for a gold dragon.
+
+For voice tasks, MOSS removes filler and small talk while keeping details such as numbers, output formats and limits on file changes. It asks when the recipient or a key requirement is unclear. Rewording a request grants no extra permissions. If you explicitly ask to send a task again, the agent gets the task itself, without the error discussion or raw transcript. In **打字** (Type), you choose the agent and send your own wording without MOSS rewriting it.
 
 <p align="center">
   <picture>
@@ -60,23 +64,29 @@ You need **macOS 14 or later**, Xcode with Swift 6, and at least one supported a
 git clone https://github.com/kangarooking/lookout.git
 cd lookout
 ./scripts/build-app.sh
-open "build/语音监工.app"
+open build
 ```
 
-1. **Try a text task.** Click **打字** (Type), choose your agent and use a separate task folder. Try “Reply with ready and leave all files untouched.” Check **任务** (Tasks) for the reply.
+Quit any running copy. Move **语音监工.app** from the build folder to Applications and launch it there before granting access. Use the same location for updates.
+
+1. **Try a text task.** Click **打字** (Type), choose your agent and enter a task. Try “Reply with ready and leave all files untouched.” Check **任务** (Tasks) for the reply.
 2. **Try voice.** Save your [MOSS API key](https://platform.moss.cn/app/api-keys/) under **设置 → 语音** (Settings → Voice). Click **开启监听** (Start listening), allow microphone access and name an agent you have installed. Check **对话记录** (Conversation history) for the receipt.
 3. **Choose when to hear from it.** Under **设置 → 语音**, select **只报待答** for questions and errors only. Preview voices under **设置 → 声音**. Drag the kangaroo to the right edge of the screen to leave just its head and gloves peeking out.
 
 <details>
-<summary>Keeping Accessibility access consistent for Muse and Grok Bot</summary>
+<summary>How do I check permissions and keep them across updates?</summary>
 
-The build script uses ad hoc signing by default. If you have an Apple development certificate, replace the build command with the following. Use the full signing identity if you have multiple matching certificates.
+Under **设置 → 权限** (Settings → Permissions), recheck the microphone, camera, Screen &amp; System Audio Recording, Accessibility and notifications. Checking permissions leaves all capture devices and streams in their current state. Screenshots, live screen sharing and system audio all use ScreenCaptureKit to find the main display. Audio-only sharing sends no images. The notification toggle is under **设置 → 语音**. Keychain access and workspace selection are handled separately.
+
+First builds use ad hoc signing by default. If you have an Apple development certificate, you can select it for your first build.
 
 ```sh
 CODE_SIGN_IDENTITY="Apple Development" ./scripts/build-app.sh
 ```
 
-Quit the app and move the built **语音监工.app** to Applications. Launch it there before granting access. Keep the same signing identity and location for updates. Enable **语音监工** under **System Settings → Privacy &amp; Security → Accessibility**. In the app, check **设置 → 助手** for **已允许辅助功能** (Accessibility allowed).
+If the installed app in Applications has a signing certificate, subsequent builds reuse it by default and stop if they cannot match it.
+
+If a permission change has no effect, quit with ⌘Q and reopen. If that specific system list allows edits, remove only the stale **语音监工** entry and add `/Applications/语音监工.app` again.
 
 </details>
 
@@ -93,7 +103,7 @@ The default limit is six concurrent tasks, with one at a time for each desktop a
 
 ## Did the agent get the task?
 
-MOSS-Live 1.1 uses the conversation to decide whether to answer, start a job or update an existing one. On your Mac, lookout checks the target and permissions, contacts the agent and collects receipts and results. **Voice recognition can get a name wrong. Check the receipt and the task number before repeating a request.**
+On your Mac, lookout checks the target and permissions, contacts the agent and collects receipts and results. **Voice recognition can get a name wrong. Check the receipt, task number and wording before repeating a request.**
 
 | What you see | What it means |
 | --- | --- |
@@ -101,6 +111,10 @@ MOSS-Live 1.1 uses the conversation to decide whether to answer, start a job or 
 | 进行中 / 等待回复 | A CLI agent has started, or lookout has confirmed delivery in the desktop chat. |
 | 等你回复 / 等你授权 | Check the task and requested action before answering. Interrupting the spoken prompt grants no permission. |
 | 本轮结束 / 收到回复 | Open the task to review the reply and verify any files. You can ask a follow-up. |
+
+**Muse and Grok Bot receive just the task text.** lookout adds no tracking markers or reply template. It confirms delivery when a new outgoing message matches the task in the same chat, then waits for the subsequent assistant reply to stabilize before showing it. If the assistant asks a question, respond in the same task. Handle permissions in the original app.
+
+If you send another message directly, switch chats or get no receipt, check the original app. lookout never resends automatically. It preserves existing drafts and can proceed with a whitespace-only field when safe. If the client still rejects the text, clear the whitespace manually.
 
 lookout only follows tasks you start through it. **停止跟进** stops tracking a Muse or Grok Bot conversation. To cancel the work itself, check the original chat.
 
@@ -119,4 +133,6 @@ Explore [Sources](./Sources) and [Tests](./Tests). Run `swift test` before submi
 
 ## License
 
-The source code is licensed under [Apache-2.0](./LICENSE). Separate [asset terms](./ASSETS.md) cover the kangaroo artwork, model and wordmark. See [NOTICE](./NOTICE) for third-party code, models and icons.
+The [Apache-2.0 license](./LICENSE) covers the source code. The [brand terms](./ASSETS.md) cover the kangaroo, its 3D artwork, the pixel mark, wordmark and app icon. You may build and run lookout locally, contribute upstream and show the app in context in reviews or tutorials.
+
+**Publishing your own build?** Remove or replace the brand assets first, including in previews, unless you have prior written permission. This also applies to free downloads and adapted artwork. See [NOTICE](./NOTICE) for third-party licenses.

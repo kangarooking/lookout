@@ -19,13 +19,13 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.8.2</string>
+	<string>0.8.4</string>
 	<key>CFBundleSupportedPlatforms</key>
 	<array>
 		<string>MacOSX</string>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>27</string>
+	<string>30</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.developer-tools</string>
 	<key>LSMinimumSystemVersion</key>
@@ -34,6 +34,16 @@
 	<false/>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>仅在你选择桌面中的项目或工具时，语音监工需要访问相应文件来执行任务。</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>仅在你选择文稿中的项目或工具时，语音监工需要访问相应文件来执行任务。</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>仅在你选择下载文件夹中的项目或工具时，语音监工需要访问相应文件来执行任务。</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>仅在你选择网络卷中的项目或工具时，语音监工需要访问相应文件来执行任务。</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>仅在你选择移动磁盘中的项目或工具时，语音监工需要访问相应文件来执行任务。</string>
 	<key>NSCameraUsageDescription</key>
 	<string>当你手动开启摄像头或用语音要求查看自己或周围时，Lookout 将摄像头画面实时发给 MOSS。关闭摄像头或结束监听即可停止。</string>
 	<key>NSAudioCaptureUsageDescription</key>

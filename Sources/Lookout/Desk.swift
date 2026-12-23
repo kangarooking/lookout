@@ -9,6 +9,11 @@ import TapQPOSIXSupport
     enum Page { case voice, compose, tasks }
     @Published private(set) var page = Page.voice
     @Published var manageAgents = false
+    @Published var managePermissions = false
+    func openPermissions() {
+        managePermissions = true
+        settings = true
+    }
     @Published var selected: Int?
     // A new assignment and a reply have different recipients. Never let a
     // navigation change turn one draft into the other. No persistence to disk.
@@ -52,6 +57,8 @@ import TapQPOSIXSupport
     private var sources = VoiceSources()
     private var lastVoiceJob: Int?
     private var turnJobs = Set<Int>()
+    private var desktopOrders = [Engine:DesktopVoiceOrder]()
+    private var turnDrafts = Set<Int>()
     private var dispatch = DispatchConversation()
     private var retry = VoiceRetry()
     @Published private(set) var dispatchHint: String?
@@ -183,6 +190,10 @@ import TapQPOSIXSupport
             guard path != "/", path != Paths.home, !Paths.overlaps(path, Paths.appData.path) else {
                 notice = "请选择一个独立项目目录，请勿选择主目录、系统根目录或监工数据目录。"; return
             }
+            guard Paths.canUseWorkspace(path) else {
+                notice = "无法读取所选目录。请在「设置 → 权限」检查文件与文件夹，或重新选择。"
+                return
+            }
             workspace = path
         }
     }
@@ -219,6 +230,7 @@ import TapQPOSIXSupport
         guard !job.phase.live else { return }
         sessions.removeValue(forKey:job.id)?.close()
         currentLaunch.remove(job.id)
+        if desktopOrders[job.engine]?.job == job.id { desktopOrders[job.engine] = nil }
         if lastVoiceJob == job.id { lastVoiceJob = nil }
         if live { voice.context("任务状态更新：\(job.name) 已移除，无法再使用该编号。") }
         jobs.removeAll { $0.id == job.id }
@@ -243,14 +255,26 @@ import TapQPOSIXSupport
         keyAvailable = false
     }
 
-    @discardableResult func start(_ e: Engine, text: String, fromVoice: Bool = false) -> String {
+    // Record acceptance before the driver runs. A synchronous draft failure
+    // must be able to release just this submission's duplicate guard.
+    private func recordSubmission(_ job: Job, body: String, voiceKey: String?) {
+        if let voiceKey {
+            recent = recent.filter { Date().timeIntervalSince($0.value) < 20 }
+            recent[voiceKey] = Date()
+        }
+        if job.engine.desktop {
+            desktopOrders[job.engine] = voiceKey.map { DesktopVoiceOrder(job:job.id,body:body,key:$0) }
+        }
+    }
+
+    @discardableResult func start(_ e: Engine, text: String, fromVoice: Bool = false, voiceKey: String? = nil) -> String {
         let prompt = text.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !prompt.isEmpty else { return "请补充具体任务。" }
         guard active < configuration.maxParallelJobs else { return configuration.limitMessage }
         let binary = binary(e)
         if e.desktop, sessionFactory == nil {
             guard binary != nil else { return "未找到 \(e.name) 桌面应用，请先安装并登录。" }
-            guard DesktopChat.trusted else { return "请在「设置 → 助手」为语音监工开启辅助功能权限，之后再派给 \(e.name)。" }
+            guard DesktopChat.trusted else { return "请在「设置 → 权限」为语音监工开启辅助功能权限，之后再派给 \(e.name)。" }
             guard !jobs.contains(where: { $0.engine == e && $0.phase.live }) else { return "\(e.name) 正在处理上一条请求，请等它回复。" }
             if let issue = DesktopRequest.problem(prompt,for:e) { return issue }
         }
@@ -274,10 +298,10 @@ import TapQPOSIXSupport
             do { try Paths.makeFolder(folder); directory = folder.path } catch { return "创建任务目录失败。" }
         } else {
             directory = Paths.normalize(workspace)
-            var isDir: ObjCBool = false
             guard directory == workspace, directory != "/", directory != Paths.home,
-                  FileManager.default.fileExists(atPath:directory, isDirectory:&isDir), isDir.boolValue,
-                  !Paths.overlaps(directory,Paths.appData.path) else { return "工作目录不可用，请重新选择。" }
+                  !Paths.overlaps(directory,Paths.appData.path), Paths.canUseWorkspace(directory) else {
+                return "工作目录不可用，请在「设置 → 权限」检查文件与文件夹或重新选择目录。"
+            }
         }
         if let conflict = conflict(directory, excluding:id) { return conflict }
         let emit: (AgentEvent) -> Void = { [weak self] event in self?.observe(id, event) }
@@ -313,6 +337,7 @@ import TapQPOSIXSupport
             if selected == nil && prompt == draft.trimmingCharacters(in:.whitespacesAndNewlines) { draft = "" }
             focus(id)
         }
+        recordSubmission(j,body:prompt,voiceKey:voiceKey)
         saveSoon()
         publishTask(id)
         session.start(prompt)
@@ -344,13 +369,13 @@ import TapQPOSIXSupport
         }
         return nil
     }
-    @discardableResult func send(_ id: Int, _ message: String, fromVoice: Bool = false) -> String {
+    @discardableResult func send(_ id: Int, _ message: String, fromVoice: Bool = false, voiceKey: String? = nil) -> String {
         guard let i = jobs.firstIndex(where: { $0.id == id }), let s = sessions[id], canSend(jobs[i]) else { return "该会话已断开，请新建任务。" }
         guard jobs[i].phase.live || active < configuration.maxParallelJobs else { return configuration.limitMessage }
         guard pending(id).isEmpty else { return "有待处理的问题，请先回答或拒绝。" }
         if jobs[i].engine.desktop && sessionFactory == nil {
             guard !jobs[i].phase.live, !jobs.contains(where: { $0.engine == jobs[i].engine && $0.phase.live }) else { return "请等这个桌面助手回复后再补充。" }
-            if let issue = DesktopRequest.problem("继续任务 000000。"+message,for:jobs[i].engine) { return issue }
+            if let issue = DesktopRequest.problem(message,for:jobs[i].engine) { return issue }
         }
         if let error = conflict(jobs[i].directory, excluding:id) { return error }
         guard !message.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return "消息为空。" }
@@ -359,6 +384,7 @@ import TapQPOSIXSupport
         saveSoon()
         if fromVoice { lastVoiceJob = id }
         let name = jobs[i].name
+        recordSubmission(jobs[i],body:message,voiceKey:voiceKey)
         publishTask(id)
         s.send(message)
         if jobs[i].engine.desktop { return "已登记给\(name)的补充要求，等待窗口确认送达。" }
@@ -416,6 +442,17 @@ import TapQPOSIXSupport
         var drop = false
         var reportMood: PetMood?
         var summarize = false
+        let engine = jobs[i].engine
+        if let order = desktopOrders[engine], order.job == id {
+            // A ready event already means a send was attempted. Never make
+            // an unconfirmed or delivered message eligible for replay.
+            if case .draftBlocked = event, jobs[i].phase == .connecting, live {
+                recent[order.key] = nil
+                desktopOrders[engine]?.blocked = true
+            } else {
+                desktopOrders[engine] = nil
+            }
+        }
         switch event {
         case .ready: jobs[i].note(jobs[i].engine.desktop ? "已提交到桌面窗口，等待送达回执" : "已建立独立会话")
         case .started:
@@ -467,7 +504,7 @@ import TapQPOSIXSupport
             let summary = reportExcerpt(jobs[i].result)
             line = "\(name) 本轮结束。" + (summary.isEmpty ? "没有返回摘要，请核对成果。" : "它报告，" + summary)
             alert = true
-        case .failed(let reason):
+        case .failed(let reason), .draftBlocked(let reason):
             reportMood = .failure
             pet.report(.failure, job: id)
             jobs[i].phase = .failed; jobs[i].note(reason)
@@ -483,7 +520,7 @@ import TapQPOSIXSupport
             let update:String?
             switch event {
             case .started: update = name+" 已确认送达，正在等回复。"
-            case .failed(let reason): update = name+"："+reason
+            case .failed(let reason), .draftBlocked(let reason): update = name+"："+reason
             default: update = nil
             }
             if let update {
@@ -493,7 +530,7 @@ import TapQPOSIXSupport
         }
         if !jobs[i].phase.live { withdrawUpdates(id); topic = nil }
         switch event {
-        case .started, .pending, .resolved, .done, .failed, .stopped: publishTask(id)
+        case .started, .pending, .resolved, .done, .failed, .draftBlocked, .stopped: publishTask(id)
         default: break
         }
         if drop { sessions.removeValue(forKey:id)?.close() }
@@ -529,12 +566,27 @@ import TapQPOSIXSupport
         content.title = name; content.body = title + " · 打开语音监工查看详情"; content.userInfo = ["job":id]
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString,content:content,trigger:nil))
     }
+    @Published private(set) var notificationAccess = AccessState.checking
+    private var notificationRequest: Task<Void,Never>?
+    func refreshNotificationAccess() async {
+        let result = await MacPermission.notifications.status()
+        if !Task.isCancelled && notificationRequest == nil { updateNotificationAccess(result) }
+    }
+    func updateNotificationAccess(_ result: AccessState) {
+        notificationAccess = result
+        if result == .allowed && notice == MacPermission.notifications.guidance { notice = nil }
+    }
     func setNotifications(_ enabled: Bool) {
+        notificationRequest?.cancel()
+        notificationRequest = nil
         if !enabled { notifications = false; return }
-        Task {
-            let allowed = (try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound])) ?? false
-            notifications = allowed
-            if !allowed { notice = "请在系统设置的通知中允许语音监工。" }
+        notificationRequest = Task {
+            let state = await MacPermission.notifications.ensureAccess()
+            guard !Task.isCancelled else { return }
+            notificationRequest = nil
+            updateNotificationAccess(state)
+            notifications = state == .allowed
+            if !notifications { notice = MacPermission.notifications.guidance }
         }
     }
     func shutdown() {
@@ -555,6 +607,10 @@ extension Desk {
     // Facts sent silently to the current live session. Never send previous
     // launches, file contents, tool output or background text as instructions.
     private func taskFact(_ job: Job) -> String {
+        if let order = desktopOrders[job.engine], order.job == job.id, order.blocked {
+            let body = snippet(VoiceSources.summary(order.body),80)
+            return "job=\(job.id) agent=\(job.engine.rawValue) 草稿占用，尚未发送「\(body)」。仅在用户明确要求原样重派时使用 start_job，retry_job=\(job.id)。"
+        }
         let state = !pending(job.id).isEmpty ? "需先处理提问" : canSend(job) ? "可继续" : "会话已关闭"
         let subject = snippet(VoiceSources.summary(job.prompt),80)
         return "job=\(job.id) agent=\(job.engine.rawValue) \(phase(job)) \(state) 用户原任务「\(subject)」"
@@ -620,7 +676,10 @@ extension Desk {
             self?.voice.withdraw(.dispatchHint)
             self?.dispatch.begin()
             self?.sources.begin()
-            if let self { self.turnJobs = self.currentLaunch }
+            if let self {
+                self.turnJobs = self.currentLaunch
+                self.turnDrafts = Set(self.desktopOrders.values.filter(\.blocked).map(\.job))
+            }
             self?.transcriptID = nil
             self?.userBegan = Date(); self?.userWords = ""; self?.consumed.removeAll()
         }
@@ -715,7 +774,17 @@ extension Desk {
         voiceStyle.stopPreview()
         if sessionOn { stopVoice(); return }
         pet.stopAudition()
-        guard let key = Vault.load(), !key.isEmpty else { keyAvailable = false; settings = true; return }
+        let key: String
+        switch Vault.read() {
+        case .success(let value): key = value
+        case .failure(.missing):
+            keyAvailable = false
+            settings = true
+            return
+        case .failure(let error):
+            notice = error.localizedDescription
+            return
+        }
         notice = nil; keyAvailable = true; connecting = true
         caption = ""; voiceLog.removeAll()
         let compatible = compatibleNextSession
@@ -728,6 +797,7 @@ extension Desk {
         live = false; connecting = false; state = "未开启监听"; meter.value = 0
         dispatch = DispatchConversation()
         sources = VoiceSources(); lastVoiceJob = nil; turnJobs.removeAll()
+        desktopOrders.removeAll(); turnDrafts.removeAll()
         retry = VoiceRetry(); showDispatchHint(nil)
         startedAt = nil; userBegan = nil; userWords = ""; consumed.removeAll()
         for i in tickets.indices { tickets[i].played = nil }
@@ -787,15 +857,52 @@ extension Desk {
             guard !sources.revoked else { return "我没有继续派单。请确认本轮的收件人和要求。" }
         }
         if name == "start_job" {
-            guard let e = Engine(rawValue:text("agent").lowercased()), !text("task").isEmpty else { return "请确定 Agent 和任务。" }
+            // The transcript grounds the operation, never the outgoing text.
+            // MOSS resolves references and renders the instructions for the
+            // receiving agent, including on the confirmation turn.
+            let rendered = VoiceSources.summary(text("task")).trimmingCharacters(in:.whitespacesAndNewlines)
+            guard let e = Engine(rawValue:text("agent").lowercased()), !rendered.isEmpty,
+                  !MossTranscript.hasGap(rendered) else { return "请确定 Agent 和任务。" }
+            let original = retry.prompt(for:e)
             let task: String
-            if let original = retry.prompt(for:e) { task = original }
-            else {
-                // The optional exact replay shortcut cannot create a new
-                // instruction of its own once the original offer has expired.
+            let ident: String
+            if original == nil {
                 if Engine.allCases.contains(where: { words == "确认派给" + VoiceRules.clean($0.name) }) {
                     return "没有对应的待重试任务。"
                 }
+                let body = DispatchIntent.deduplicationKey(userWords, for:e)
+                guard !body.isEmpty else { return "你想让 \(e.name) 做什么？" }
+                // A bare read-only query cannot authorize a draft retry either.
+                if VoiceRules.statusOrControl(body,wholeUtterance:true),
+                   args["retry_job"] != nil || !words.contains(VoiceRules.clean(rendered)) {
+                    return "我可以先查询进度，这次没有启动新任务。"
+                }
+            }
+            if args["retry_job"] != nil {
+                // Only replay the unmodified message from a known failed
+                // preflight. Never take a task ID or a target from history.
+                guard original == nil, dispatch.restoredRecipient == nil,
+                      let order = desktopOrders[e], order.blocked,
+                      text("retry_job") == String(order.job), turnDrafts.contains(order.job),
+                      let previous = jobs.first(where: { $0.id == order.job && $0.engine == e && $0.phase == .failed }),
+                      turnJobs.contains(previous.id), currentLaunch.contains(previous.id),
+                      !tickets.contains(where:{ $0.job == previous.id }) else {
+                    return "没有对应的未发送草稿任务，未重发。请核对任务编号、助手和送达状态。"
+                }
+                let address = VoiceSources.destination(words)
+                let spoken = VoiceRules.Address(words)
+                guard address.matches(previous), spoken.matches(previous), spoken.requests.isEmpty,
+                      sources.hasRecipient(e,quoted:text("address"),mentioned:true),
+                      address.explicit || spoken.jobs == [previous.id] || lastVoiceJob == previous.id else {
+                    return "你指的是哪一项任务？"
+                }
+                task = order.body
+                ident = order.key
+            } else {
+                task = rendered
+                ident = e.rawValue + "/" + DispatchIntent.deduplicationKey(original ?? userWords, for:e)
+            }
+            if original == nil && args["retry_job"] == nil {
                 // Only a *new* external process needs a user-sourced recipient.
                 // Existing jobs are addressed by the ID chosen by MOSS below.
                 let names = VoiceSources.destination(words).agents
@@ -803,22 +910,11 @@ extension Desk {
                 guard names.isEmpty || names.contains(e),
                       sources.hasRecipient(e,quoted:text("address"),mentioned:recentRecipient,restored:dispatch.restoredRecipient)
                 else { return "你想把这件事交给哪位助手？" }
-                let body = DispatchIntent.deduplicationKey(userWords, for:e)
-                guard !body.isEmpty else { return "你想让 \(e.name) 做什么？" }
-                // A bare read-only query cannot authorize unrelated work.
-                if VoiceRules.statusOrControl(body,wholeUtterance:true), !words.contains(VoiceRules.clean(text("task"))) {
-                    return "我可以先查询进度，这次没有启动新任务。"
-                }
-                task = VoiceSources.relay(userWords,rendered:text("task"),to:e)
             }
-            let ident = e.rawValue + "/" + DispatchIntent.deduplicationKey(retry.prompt(for:e) ?? userWords, for:e)
+            if let objection = HandoffCheck.objection(source:original ?? userWords,body:task) { return objection }
             if let date = recent[ident], Date().timeIntervalSince(date) < 20 { return "刚派过这项任务，未重复提交。" }
             consume()
-            recent = recent.filter { Date().timeIntervalSince($0.value) < 20 }
-            let before = jobs.count
-            let receipt = start(e,text:task,fromVoice:true)
-            if jobs.count > before { recent[ident] = Date() }
-            return receipt
+            return start(e,text:task,fromVoice:true,voiceKey:ident)
         }
         guard let j = job else { return "没有这个任务，请先查状态。" }
         if name == "answer_request" {
@@ -845,27 +941,24 @@ extension Desk {
                 return j.name+" 上次失败。"+snippet(j.latest,110)+" 这次没有重发。用户明确要求重试时，先核对原窗口是否已经送达。"
             }
             guard turnJobs.contains(j.id), canSend(j) else { return "这项任务的会话已断开，无法继续。" }
-            guard !text("message").isEmpty else { return "我没有收到补充内容。" }
+            let update = VoiceSources.summary(text("message")).trimmingCharacters(in:.whitespacesAndNewlines)
+            guard !update.isEmpty, !MossTranscript.hasGap(update) else { return "我没有收到补充内容。" }
             guard !tickets.contains(where:{ $0.job == j.id }) else { return "这项任务还有个问题需要先处理。" }
             let address = VoiceSources.destination(words)
             guard address.matches(j), address.requests.isEmpty,
                   dispatch.restoredRecipient == nil || dispatch.restoredRecipient == j.engine else { return "你指的是哪一项任务？" }
             // A manually launched task outside the conversation needs a
             // destination or a literal user message before a first write.
-            guard lastVoiceJob != nil || address.explicit || words.contains(VoiceRules.clean(text("message"))) else {
+            guard lastVoiceJob != nil || address.explicit || words.contains(VoiceRules.clean(update)) else {
                 return "你是想补充到\(j.name)吗？"
             }
-            let literal = lastVoiceJob != j.id && address.jobs == [j.id]
-            let update = literal ? userWords : VoiceSources.relay(userWords,rendered:text("message"))
-            let key = "reply/\(j.id)/" + VoiceRules.clean(text("message"))
+            if let objection = HandoffCheck.objection(source:userWords,body:update) { return objection }
+            let key = "reply/\(j.id)/" + VoiceRules.clean(update)
             if let date = recent[key], Date().timeIntervalSince(date) < 3 {
                 return "刚派过这条补充，未重复提交。"
             }
             consume()
-            let receipt = send(j.id,update,fromVoice:true)
-            recent = recent.filter { Date().timeIntervalSince($0.value) < 20 }
-            if receipt.hasPrefix("已把补充") { recent[key] = Date() }
-            return receipt
+            return send(j.id,update,fromVoice:true,voiceKey:key)
         }
         if name == "cancel_job" {
             let address = VoiceRules.Address(words)

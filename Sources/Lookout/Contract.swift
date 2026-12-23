@@ -49,7 +49,7 @@ enum Engine: String, CaseIterable, Codable, Identifiable {
         }
     }
 
-    static let version = "0.8.2"
+    static let version = "0.8.4"
     static var names: String { allCases.map(\.name).joined(separator:"、") }
 }
 struct Pending {
@@ -72,6 +72,7 @@ enum AgentEvent {
     case file(String)
     case done(String)
     case stopped
+    case draftBlocked(String)  // Composer was occupied before any submission attempt.
     case failed(String)
 }
 @MainActor protocol AgentSession: AnyObject {

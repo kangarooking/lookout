@@ -45,12 +45,14 @@ private extension ShareController {
 /// The voice page and Settings observe the same live state. A screenshot is a
 /// single action. There is no persisted "on" preference for any source.
 struct ShareControls: View {
+    @EnvironmentObject private var desk: Desk
     @ObservedObject var share: ShareController
     let live: Bool
     let scale: CGFloat
 
     private var detail: String {
         if let note = share.note { return note }
+        if let permission = share.blockedPermission { return permission.rawValue + "权限未生效" }
         if !live { return "开启监听后，可点选或用语音共享给 MOSS" }
         if share.hasMedia { return (share.active.isEmpty ? "等待授权或连接 · " : "正在向 MOSS 共享 · ") + share.statusText }
         return "默认关闭 · 可点选或用语音共享给 MOSS"
@@ -86,6 +88,10 @@ struct ShareControls: View {
             HStack(spacing: 5) {
                 Text(detail).lineLimit(1).minimumScaleFactor(0.85).help(detail)
                     .foregroundStyle(share.note == nil ? Color.detailInk : .paperInk)
+                if share.blockedPermission != nil {
+                    Button("检查权限") { desk.openPermissions() }
+                        .buttonStyle(FlatAction()).fixedSize().foregroundStyle(Color.sea)
+                }
                 if share.hasMedia {
                     Button { share.stopAll() } label: {
                         Text("停止全部共享").fontWeight(.semibold).padding(.horizontal, 6).frame(height: 23 * unit)

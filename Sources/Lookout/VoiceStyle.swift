@@ -15,7 +15,7 @@ import Combine
     var warning: ((String) -> Void)?
     var willUpdatePersona: (() -> Void)?
     private let defaults: UserDefaults
-    private let key: () -> String?
+    private let key: () throws -> String?
     private static let preference = "lookout.voice.profile.1"
     private var catalogue: Task<Void,Never>?
     private var lookup: Task<Void,Never>?
@@ -38,7 +38,7 @@ import Combine
     private var previousSpeed: Date?
     private var failed: String?
 
-    init(defaults:UserDefaults, key:@escaping ()->String? = { Vault.load() }) {
+    init(defaults:UserDefaults, key:@escaping () throws ->String? = { try Vault.read().get() }) {
         self.defaults = defaults; self.key = key
         let saved = defaults.data(forKey:Self.preference).flatMap { try? JSONDecoder().decode(VoiceProfile.self,from:$0) }
         let p = saved?.normalized() ?? VoiceProfile()
@@ -62,9 +62,19 @@ import Combine
         voices = combined.filter { seen.insert($0.id).inserted }
     }
 
+    private func readKey() -> String? {
+        do {
+            guard let value = try key(), !value.isEmpty else { throw Vault.ReadFailure.missing }
+            return value
+        } catch {
+            notice = error.localizedDescription
+            return nil
+        }
+    }
+
     func refresh() {
-        guard let k = key(), !k.isEmpty else { notice = "请先在「语音」中保存 MOSS API Key。"; return }
         catalogue?.cancel()
+        guard let k = readKey() else { loading = false; return }
         loading = true; notice = nil
         catalogue = Task { [weak self] in
             async let pub = try? VoiceLibrary.load(key:k,isPrivate:false)
@@ -89,7 +99,7 @@ import Combine
         lookup = Task { [weak self] in
             do {
                 try await Task.sleep(for:.milliseconds(400))
-                guard let k = self?.key(), !k.isEmpty else { return }
+                guard let k = self?.readKey() else { return }
                 let matches = try await VoiceLibrary.search(key:k, query:q)
                 guard let self, !Task.isCancelled, self.currentQuery == q else { return }
                 self.found = matches; self.merge()
@@ -127,7 +137,7 @@ import Combine
                 }
                 if ready == nil {
                     try Task.checkCancellation()
-                    guard let k = key(), !k.isEmpty else { throw URLError(.userAuthenticationRequired) }
+                    guard let k = try key(), !k.isEmpty else { throw Vault.ReadFailure.missing }
                     let engine = VoiceAudition(link:MossSocket())
                     generator = engine
                     notice = "正在用 MOSS 生成试听，不开启麦克风。"
@@ -145,7 +155,7 @@ import Combine
             } catch {
                 if nonce == auditionID {
                     stopPreview()
-                    notice = "试听失败，请检查音频输出、网络或 MOSS 密钥。"
+                    notice = (error as? Vault.ReadFailure)?.localizedDescription ?? "试听失败，请检查音频输出、网络或 MOSS 密钥。"
                 }
             }
         }
@@ -334,9 +344,10 @@ extension VoiceStyle {
         if let wanted, resolve(wanted) == nil {
             // Do not send a transcript or another task to the catalogue.
             let short = String(wanted.prefix(60))
-            guard text.contains(VoiceRules.clean(short)), let k = key(), !k.isEmpty else {
+            guard text.contains(VoiceRules.clean(short)) else {
                 reply("音色库中没有精确匹配的声音，请核对音色名称。"); return
             }
+            guard let k = readKey() else { reply("未能读取音色库的密钥，请在 Mac 上检查。"); return }
             pendingLookup = Task { [weak self] in
                 async let pub = try? VoiceLibrary.search(key:k,query:short)
                 async let mine = try? VoiceLibrary.search(key:k,query:short,isPrivate:true)

@@ -272,7 +272,7 @@ final class MossVoice {
 
     convenience init() {
         self.init(makeSocket: { MossSocket() }, makeAudio: { MossAudio(standard: $0) }) {
-            await AVCaptureDevice.requestAccess(for: .audio)
+            await MacPermission.microphone.ensureAccess() == .allowed
         }
     }
 
@@ -300,7 +300,7 @@ final class MossVoice {
             let permitted = await permission()
             guard let self, generation == current else { return }
             guard permitted else {
-                close("请在系统设置的「隐私与安全性 → 麦克风」中允许「语音监工」访问")
+                close(MacPermission.microphone.guidance)
                 return
             }
             settings = [
@@ -937,7 +937,7 @@ final class MossVoice {
         speech.mayRecheck = false
         speech.recheck = review
         onRecheck?()
-        let instruction = "复核刚才的委托。转写修订只漏掉了用户开头的“请让 \(target.name)”，任务正文和限制没有变化。刚才没有派出。若确实是用户请 \(target.name) 代办的新任务，请立即调用 start_job，agent 选 \(target.rawValue)，把用户任务正文原样给它。不要自己作答。有疑问只追问，不能调用其他工具。"
+        let instruction = "复核刚才的委托。转写修订只漏掉了用户开头的“请让 \(target.name)”，任务正文和限制没有变化。刚才没有派出。若确实是用户请 \(target.name) 代办的新任务，请调用 start_job，agent 选 \(target.rawValue)。结合上下文稍加润色，task 只写完整、可执行的任务正文。保留条件、否定、数字、时间、路径和交付格式，不得增删要求、授权或附带原始对话。不要填 retry_job 或自己作答。必要信息不清楚才追问，不能调用其他工具。"
         socket?.send(["action":"response.create", "event_id":review.id,
                       "response":["instructions":instruction,"interrupt":false]])
         Self.log.notice("dispatch_review requested=true")
@@ -1017,15 +1017,14 @@ final class MossVoice {
             let isShare = name == "share_media"
             let mutating = isStyle || isShare || ["answer_request", "cancel_job", "send_message", "start_job"].contains(name)
             if let review = command?.recheck {
-                // The model must request the original recipient. Only the
-                // exact latest body can reach that recipient. No approvals,
-                // follow-ups, media sharing or other tools on this response.
+                // Only review the exact latest utterance and the original
+                // recipient. Forward the model's task, never the ASR snapshot.
                 if let run, run == review.run, replies[run]?.event == review.id, name == "start_job",
                    let speech = command, speech === recording, !speech.consumed, !speech.suppressed,
                    !speech.conflictingName, speech.pendingName == nil, !speaking,
                    omittedRecipient?() == review.engine, speech.text == review.body,
-                   (args["agent"] as? String) == review.engine.rawValue {
-                    result = onTool(name, ["agent":review.engine.rawValue,"task":review.body])
+                   (args["agent"] as? String) == review.engine.rawValue, args["retry_job"] == nil {
+                    result = onTool(name, args)
                 } else {
                     result = "复核与原委托不一致，未执行。"
                 }

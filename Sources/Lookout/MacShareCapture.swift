@@ -58,13 +58,9 @@ private struct CaptureFailure: LocalizedError {
             try check()
             if source == .camera {
                 guard let encoder = run.encoder else { throw CancellationError() }
-                let status = AVCaptureDevice.authorizationStatus(for: .video)
-                let allowed = status == .notDetermined
-                    ? await AVCaptureDevice.requestAccess(for:.video) : status == .authorized
+                let status = await MacPermission.camera.ensureAccess()
                 try check()
-                guard allowed else {
-                    throw CaptureFailure("请在系统设置的「隐私与安全性 → 摄像头」中允许「语音监工」。")
-                }
+                guard status == .allowed else { throw AccessFailure(.camera, restricted:status == .restricted) }
                 let driver = CameraDriver(encoder:encoder, fail:abort)
                 run.stopHardware = { driver.stop() }
                 try await driver.start()
@@ -110,12 +106,12 @@ private struct CaptureFailure: LocalizedError {
         } catch {
             guard runs[source] === run else { throw CancellationError() }
             stop(source)
-            if error is CancellationError || error is CaptureFailure { throw error }
+            if error is CancellationError || error is CaptureFailure || error is AccessFailure { throw error }
             if source == .camera { throw CaptureFailure("摄像头启动失败，请检查设备连接和占用情况。") }
-            if (error as NSError).code == SCStreamError.Code.userDeclined.rawValue {
-                throw CaptureFailure("请在系统设置的「隐私与安全性 → 屏幕与系统音频录制」中允许「语音监工」后重试。")
+            if MacPermission.isScreenDenial(error) || !CGPreflightScreenCaptureAccess() {
+                throw AccessFailure(.screen)
             }
-            throw CaptureFailure("\(source.title)启动失败，请检查屏幕与系统音频录制权限和显示器状态。")
+            throw CaptureFailure("\(source.title)启动失败（\((error as NSError).code)），请检查主屏幕或设备状态后重试。")
         }
     }
 
@@ -197,7 +193,11 @@ private final class DisplayOutput: NSObject, SCStreamOutput, SCStreamDelegate {
         self.fail = fail
     }
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        fail(audio ? "系统音频共享已停止。" : "屏幕共享已停止。")
+        if MacPermission.isScreenDenial(error) || !CGPreflightScreenCaptureAccess() {
+            fail(MacPermission.screen.guidance)
+        } else {
+            fail(audio ? "系统音频共享已停止。" : "屏幕共享已停止。")
+        }
     }
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
         guard sample.isValid, sample.dataReadiness == .ready else { return }

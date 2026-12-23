@@ -14,12 +14,14 @@ import XCTest
     var attempts: [Attempt] = []
     var stops: [ShareSource] = []
     var deny = Set<ShareSource>()
+    var blocked: MacPermission?
     var holdPermission = false
     var permission: CheckedContinuation<Void,Never>?
     func start(_ source: ShareSource, spec: ShareSpec, emit: @escaping @MainActor (SharePayload) -> Void,
                fail: @escaping @MainActor (String) -> Void) async throws {
         attempts.append(Attempt(source:source,spec:spec,emit:emit,fail:fail))
         if holdPermission { await withCheckedContinuation { permission = $0 } }
+        if let blocked { throw AccessFailure(blocked) }
         if deny.contains(source) { throw NSError(domain:"fake",code:1,userInfo:[NSLocalizedDescriptionKey:"权限未授予"]) }
     }
     func stop(_ source: ShareSource) { stops.append(source) }
@@ -354,6 +356,31 @@ final class ShareControllerTests: XCTestCase {
         XCTAssertEqual(r.p.actions.filter { $0 == "media.configure" }.count,3)
         r.microphone()
         XCTAssertEqual(r.p.packets.last,Data([0])+r.pcm)
+    }
+
+    @MainActor func testPermissionRecoveryNeverStartsCaptureOnItsOwn() async throws {
+        let r = ShareRig(); defer { r.close() }
+        try await r.connect()
+        r.device.blocked = .screen
+        r.share.toggle(.snapshot)
+        try await r.eventually { r.share.blockedPermission == .screen }
+        XCTAssertTrue(r.share.active.isEmpty && r.share.pending.isEmpty)
+        XCTAssertFalse(r.p.actions.contains("conversation.item.create"))
+        r.share.clearBlock(.camera)
+        XCTAssertEqual(r.share.blockedPermission, .screen)
+        r.device.blocked = nil
+        r.share.clearBlock(.screen)
+        XCTAssertNil(r.share.blockedPermission)
+        XCTAssertNil(r.share.note)
+        XCTAssertEqual(r.device.attempts.count, 1)
+        XCTAssertTrue(r.share.active.isEmpty && r.share.pending.isEmpty)
+        r.device.blocked = .camera
+        r.share.toggle(.camera)
+        r.ready()
+        try await r.eventually { r.share.blockedPermission == .camera }
+        XCTAssertFalse(r.p.actions.contains("video.state"))
+        r.voice.stop()
+        XCTAssertNil(r.share.blockedPermission)
     }
 
     @MainActor func testShutdownDuringSetupRejectsLateAcknowledgementsAndOldCallbacks() async throws {

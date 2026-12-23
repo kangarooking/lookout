@@ -63,6 +63,7 @@ import TapQPOSIXSupport
             }
             CommandGroup(replacing:.appSettings) {
                 Button("设置…") { desk.settings = true }.keyboardShortcut(",")
+                Button("检查权限…") { desk.openPermissions() }.disabled(desk.settings || desk.showTranscript)
             }
         }
         MenuBarExtra {
@@ -110,6 +111,7 @@ struct QuickView: View {
             Divider()
             HStack {
                 Button("打开主窗口") { present() }
+                Button("权限") { present(); desk.openPermissions() }.disabled(desk.settings || desk.showTranscript)
                 Button("新任务") { desk.newTask(); present() }
                 Spacer()
                 Button("退出") { NSApp.terminate(nil) }.buttonStyle(.plain).foregroundStyle(.secondary)

@@ -7,6 +7,12 @@ import Combine
     @Published private(set) var active = Set<ShareSource>()
     @Published private(set) var pending = Set<ShareSource>()
     @Published private(set) var note: String?
+    @Published private(set) var blockedPermission: MacPermission?
+    func clearBlock(_ permission: MacPermission) {
+        guard blockedPermission == permission else { return }
+        blockedPermission = nil
+        if note == permission.guidance { message(nil) }
+    }
     var willUpdateWake: (() -> Void)?
     private weak var link: MossTransport?
     private let capture: ShareCapture
@@ -67,6 +73,7 @@ import Combine
         tagged = false
         samples = 0
         link = nil
+        blockedPermission = nil
         message(nil)
     }
 
@@ -189,6 +196,7 @@ import Combine
             reply?(existing.firstSent ? "该来源已在共享，请直接结合当前内容回答。" : "正在准备，请查看 Mac 的授权提示。")
             return
         }
+        clearBlock(source == .camera ? .camera : .screen)
         message(nil)
         let run = Run(source,reply)
         run.authorizedBy = began
@@ -254,10 +262,12 @@ import Combine
                     self.deliver(payload, run:run)
                 } fail: { [weak self,weak run] reason in
                     guard let self, let run, self.runs[source] === run else { return }
+                    if reason == MacPermission.screen.guidance { self.blockedPermission = .screen }
                     self.end(source,reason:reason)
                 }
             } catch {
                 guard let self, self.runs[source] === run else { return }
+                if let failure = error as? AccessFailure { self.blockedPermission = failure.permission }
                 self.end(source,reason:error.localizedDescription)
             }
         }

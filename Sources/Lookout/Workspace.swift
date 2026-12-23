@@ -18,6 +18,9 @@ struct DeskView: View {
                         Image(systemName:"info.circle").foregroundStyle(Color.sea)
                         Text(message).lineLimit(3).textSelection(.enabled)
                         Spacer()
+                        if message == MacPermission.microphone.guidance || message.contains("设置 → 权限") {
+                            Button("检查权限") { desk.openPermissions() }
+                        }
                         Button { desk.notice = nil } label: {
                             Image(systemName:"xmark").padding(6)
                         }.buttonStyle(FlatAction()).accessibilityLabel("关闭提示")
@@ -41,7 +44,7 @@ struct DeskView: View {
                 NSApp.activate(ignoringOtherApps:true)
             }
         }
-        .sheet(isPresented:$desk.settings, onDismiss:{ desk.manageAgents = false }) {
+        .sheet(isPresented:$desk.settings, onDismiss:{ desk.manageAgents = false; desk.managePermissions = false }) {
             ConfigView().environmentObject(desk).preferredColorScheme(light ? .light : .dark)
         }
         .sheet(isPresented:$desk.showTranscript) {

@@ -30,8 +30,19 @@ struct VoiceRetry {
     }
     func prompt(for engine: Engine, now: Date = Date()) -> String? {
         guard let order = current, order.engine == engine, now.timeIntervalSince(order.at) < 30 else { return nil }
+        // Only for binding and duplicate detection. MOSS supplies the task
+        // from the previous turn when the user confirms the recipient.
         return order.prompt
     }
+}
+
+// One voice submission per desktop app, in this listening session only.
+// Only a pre-submit draft conflict can make that exact message retryable.
+struct DesktopVoiceOrder {
+    let job: Int
+    let body: String
+    let key: String
+    var blocked = false
 }
 
 // Only fixed codes reach the unified log. Do not interpolate user text,
@@ -150,24 +161,40 @@ struct VoiceSources {
         return VoiceRules.Address(String(leading[match]))
     }
 
-    private static let separator = "\n\n语音转写供核对（可能有同音字，请保留用户的限制，要求冲突时先询问）\n"
+    // Older task records can contain a transcript appendix. Never copy it
+    // into a new message, a status report or a retry.
+    private static let legacyAppendix = "\n\n语音转写供核对（可能有同音字，请保留用户的限制，要求冲突时先询问）\n"
     static func summary(_ text: String) -> String {
-        text.components(separatedBy:separator).first ?? text
+        guard let marker = text.range(of:legacyAppendix) else { return text }
+        return String(text[..<marker.lowerBound])
     }
+}
 
-    // The audio model can understand more than the ASR transcription.
-    // Keep both when it paraphrases. No keyword or text similarity threshold.
-    static func relay(_ speech: String, rendered: String, to engine: Engine? = nil) -> String {
-        let words = VoiceRules.clean(speech)
-        let meaning = VoiceRules.clean(rendered)
-        if let engine, words.contains(meaning) {
-            return DispatchIntent.task(from:speech, suggested:rendered, engine:engine)
+/// MOSS owns routing and wording. These checks only veto specific changes
+/// in side effects. They never choose an agent, rewrite a task or add speech
+/// to the payload. A veto lets the speaker clarify the missing constraint.
+enum HandoffCheck {
+    private static let decline = "这版指令和原话的操作限制不一致，未发送。请确认要保留的限制。"
+    private static let negative = #"(?:先别|别|不准|不许|不要|禁(?:止)?|不可|切勿|无需|不用|暂缓|不得|暂不|不能|不允许|不)(?:再|去|直接|自动|擅自|对外|实际|做|执行|进行|任何|帮我|把它|往外){0,3}"#
+    private static let effects = [
+        #"(?:发布|上线|推送到|部署到|发出去|公开发布|发到网上)"#,
+        #"(?:删除|删掉|清空|移除|抹掉)(?:全部|所有|这些|整个|原来(?:的)?|项目中(?:的)?)?(?:文件|目录|数据库|仓库|项目|硬盘|磁盘|数据)"#,
+        #"(?:发送邀请|发出邀请|约人|发邮件|发送邮件|发送短信)"#,
+        #"(?:付款|支付|转账|汇款|下单购买)"#
+    ]
+    static func objection(source: String, body: String) -> String? {
+        let spoken = source.filter { !$0.isWhitespace }
+        let task = body.filter { !$0.isWhitespace }
+        func has(_ s:String, _ regex:String) -> Bool { s.range(of:regex,options:.regularExpression) != nil }
+        for effect in effects {
+            let prohibition = negative + effect
+            let denied = has(spoken,prohibition)
+            if denied && !has(task,prohibition) { return decline }
+            let positive = task.replacingOccurrences(of:prohibition,with:"",options:.regularExpression)
+            // References to already published material are not instructions.
+            if has(positive,#"(?:^|[，,。；;、]|请|然后|并|立即|直接|帮我|同时|再|且|并且|接着)"# + effect + #"(?!了|的|过|于|时间|日期|情况|会|记录|历史)"#),
+               denied || !has(spoken,effect) { return decline }
         }
-        if words.hasSuffix(meaning) {
-            let prefix = VoiceRules.afterInterjection(String(words.dropLast(meaning.count)))
-            return prefix.isEmpty && speech.contains(rendered) ? rendered : speech
-        }
-        if words.contains(meaning) { return speech }
-        return rendered + separator + speech
+        return nil
     }
 }

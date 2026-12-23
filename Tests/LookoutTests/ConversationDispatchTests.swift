@@ -62,9 +62,10 @@ final class ConversationDispatchTests: XCTestCase {
             let wrong: Engine = engine == .muse ? .codex : .muse
             try p.requestJob(1,wrong,"自行回答")
             XCTAssertTrue(env.agents.isEmpty)
-            try p.requestJob(1,engine,"三十七加二十六等于多少")
+            let task = "计算 37 + 26，只回复数字，不要做其他操作。"
+            try p.requestJob(1,engine,task)
             XCTAssertEqual(env.agents.map(\.engine),[engine],engine.name)
-            XCTAssertEqual(env.agents.first?.prompts,[revised])
+            XCTAssertEqual(env.agents.first?.prompts,[task])
             p.revise(1,first)
             try p.requestJob(1,engine,"另做一项任务")
             XCTAssertEqual(env.agents.count,1)
@@ -130,9 +131,10 @@ final class ConversationDispatchTests: XCTestCase {
         XCTAssertTrue(env.agents.isEmpty)
         try p.requestJob(1,.muse,task)
         XCTAssertTrue(env.agents.isEmpty)
-        try p.requestJob(1,.grokbot,"计算八十四减二十九")
+        let rendered = "计算 84 − 29，只回复数字，不要做其他操作。"
+        try p.requestJob(1,.grokbot,rendered)
         XCTAssertEqual(env.agents.map(\.engine),[.grokbot])
-        XCTAssertEqual(env.agents.first?.prompts,[first])
+        XCTAssertEqual(env.agents.first?.prompts,[rendered])
         XCTAssertFalse(VoiceRules.Address(VoiceRules.clean("允许 Grobbot")).explicit)
     }
 
@@ -197,9 +199,9 @@ final class ConversationDispatchTests: XCTestCase {
         p.revise(1, "给 Codex 派个活")
         p.say(2, "帮我画一条龙")
         p.revise(2, "帮我画一条龙，只用蓝色。")
-        try p.requestJob(2, .codex, "画一条龙")
+        try p.requestJob(2, .codex, "仅用蓝色画一条龙。")
         XCTAssertEqual(env.agents.map(\.engine), [.codex])
-        XCTAssertEqual(env.agents.first?.prompts, ["帮我画一条龙，只用蓝色。"])
+        XCTAssertEqual(env.agents.first?.prompts, ["仅用蓝色画一条龙。"])
     }
 
     @MainActor func testAssistantSpeechAndLateRevisionCannotRestoreWithdrawnOrder() async throws {
@@ -321,8 +323,8 @@ extension ConversationDispatchTests {
             }
             XCTAssertTrue(env.agents.isEmpty)
             p.say(2,"找一下今天的 AI 热点新闻，只看今天的报道。")
-            try p.requestJob(2,.codex,"找一下今天的 AI 热点新闻")
-            XCTAssertEqual(env.agents.first?.prompts,["找一下今天的 AI 热点新闻，只看今天的报道。"])
+            try p.requestJob(2,.codex,"查找 AI 热点新闻，限今天发布的报道。")
+            XCTAssertEqual(env.agents.first?.prompts,["查找 AI 热点新闻，限今天发布的报道。"])
         }
     }
 
@@ -337,9 +339,10 @@ extension ConversationDispatchTests {
             XCTAssertTrue(env.agents.isEmpty)
             p.say(2,reply)
             XCTAssertTrue(env.agents.isEmpty)
-            try p.requestJob(2,.codex,"把用户没说过的操作加进去")
+            let rendered = "查找今天的 AI 热点新闻，注明来源。"
+            try p.requestJob(2,.codex,rendered)
             if reply == "确认派给 Codex。" {
-                XCTAssertEqual(env.agents.first?.prompts,[original])
+                XCTAssertEqual(env.agents.first?.prompts,[rendered])
                 XCTAssertEqual(env.agents.count,1)
             } else { XCTAssertTrue(env.agents.isEmpty,reply) }
         }
@@ -434,8 +437,9 @@ extension ConversationDispatchTests {
         try p.requestJob(1,.codex,"找一下今天的 AI 热点新闻")
         XCTAssertTrue(env.agents.isEmpty)
         p.say(2,"确认派给 Codex")
-        try p.requestJob(2,.codex,"别的内容")
+        try p.requestJob(2,.codex,"查找今天的 AI 热点新闻。")
         XCTAssertEqual(env.agents.count,1)
+        XCTAssertEqual(env.agents.first?.prompts,["查找今天的 AI 热点新闻。"])
     }
 }
 
@@ -452,9 +456,10 @@ extension ConversationDispatchTests {
             let id = try XCTUnwrap(item["event_id"] as? String)
             XCTAssertTrue(env.agents.isEmpty)
             p.event("response.created",["turn_id":"2","run_id":"r2","client_event_id":id])
-            try p.requestJob(2,engine,"其他内容")
+            let rendered = "把星期三翻译成英文，只回复一个单词。"
+            try p.requestJob(2,engine,rendered)
             XCTAssertEqual(env.agents.map(\.engine),[engine])
-            XCTAssertEqual(env.agents.first?.prompts,[task])
+            XCTAssertEqual(env.agents.first?.prompts,[rendered])
         }
     }
 

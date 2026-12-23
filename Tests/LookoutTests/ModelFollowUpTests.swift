@@ -55,6 +55,140 @@ import XCTest
 }
 
 final class ModelFollowUpTests: XCTestCase {
+    @MainActor func testOnlyTheRenderedInstructionsReachAgentsAndTaskHistory() async throws {
+        for engine in Engine.allCases {
+            let c = try await ModelConversation()
+            defer { c.fixture.cleanUp() }
+            let words = "让 \(engine.name) 看一下周五的安排，嗯，先别约人。我刚把收音机关了。"
+            let body = "查看周五的日程，暂不发送邀请。"
+            c.say(1,words)
+            try c.call(1,"start_job",["agent":engine.rawValue,"task":body])
+            let agent = try XCTUnwrap(c.fixture.agents.first,engine.name)
+            XCTAssertEqual(agent.prompts,[body])
+            XCTAssertEqual(c.fixture.desk.jobs.first?.prompt,body)
+            XCTAssertEqual(c.fixture.desk.voiceLog.first(where: \.fromUser)?.text,words)
+            agent.emit(.ready("test"))
+            agent.emit(.started)
+            agent.emit(.done("已查看"))
+            let change = "只列出周五上午空闲的两个时段。\n不要发送邀请。"
+            c.say(2,"跟它说下，上午空的给我两个就行，记得别约人啊。")
+            try c.call(2,"send_message",["job":"1","message":change])
+            XCTAssertEqual(agent.messages,[change])
+            let job = try XCTUnwrap(c.fixture.desk.jobs.first)
+            XCTAssertEqual(job.events.filter(\.fromUser).map(\.text),[body,change])
+            XCTAssertFalse(c.fixture.desk.status().contains("收音机"))
+            let context = c.probe.sent.filter { $0["action"] as? String == "session.thinking.append" }
+                .compactMap { $0["content"] as? String }
+            XCTAssertFalse(context.contains { $0.contains("收音机") })
+        }
+    }
+
+    @MainActor func testDraftRetryUsesOnlyTheUnsentBodyAndOnlyOnce() async throws {
+        for engine in [Engine.muse,.grokbot] {
+            let c = try await ModelConversation()
+            defer { c.fixture.cleanUp() }
+            let body = "生成两条简短标语，每条不超过八个字，不发布。"
+            c.say(1,"让 \(engine.name) 写两条标语，每条八个字以内，别发。")
+            try c.call(1,"start_job",["agent":engine.rawValue,"task":body])
+            let first = try XCTUnwrap(c.fixture.agents.first)
+            first.emit(.draftBlocked("模拟输入框有草稿"))
+            XCTAssertEqual(c.fixture.desk.jobs.first?.phase,.failed)
+            let other: Engine = engine == .muse ? .grokbot : .muse
+            c.say(2,"刚才耽误了一下，还是那一单，麻烦再派一次。")
+            try c.call(2,"start_job",["agent":other.rawValue,"task":body,"retry_job":"1"])
+            try c.call(2,"start_job",["agent":engine.rawValue,"task":body,"retry_job":"7"])
+            XCTAssertEqual(c.fixture.agents.count,1)
+            try c.call(2,"start_job",["agent":engine.rawValue,"task":"生成两条标语","retry_job":"1"])
+            XCTAssertEqual(c.fixture.agents.map(\.engine),[engine,engine])
+            XCTAssertEqual(c.fixture.agents.last?.prompts,[body])
+            XCTAssertEqual(c.fixture.desk.jobs.first?.prompt,body)
+            c.say(3,"再派一次")
+            try c.call(3,"start_job",["agent":engine.rawValue,"task":body,"retry_job":"1"])
+            XCTAssertEqual(c.fixture.agents.count,2)
+        }
+    }
+
+    @MainActor func testDraftRetryUsesTheBlockedFollowUpNotTheFirstTask() async throws {
+        let c = try await ModelConversation()
+        defer { c.fixture.cleanUp() }
+        let agent = try c.start(.muse)
+        agent.emit(.done("已整理"))
+        let change = "只保留两条，附上原文链接。"
+        c.say(2,"刚才那些就挑两条，加上链接。")
+        try c.call(2,"send_message",["job":"1","message":change])
+        agent.emit(.draftBlocked("模拟草稿冲突"))
+        c.say(3,"可以了，帮我再派一次。")
+        try c.call(3,"start_job",["agent":"muse","task":change,"retry_job":"1"])
+        XCTAssertEqual(c.fixture.agents.count,2)
+        XCTAssertEqual(c.fixture.agents.last?.prompts,[change])
+    }
+
+    @MainActor func testDraftRetryDoesNotGrantAuthorityToReadOnlyOrConflictingRequests() async throws {
+        for phrase in ["Muse","进展如何","把二号任务再派一次","换成让 Grok Bot 再试","请求1，允许一号","不要再派给 Muse"] {
+            let c = try await ModelConversation()
+            defer { c.fixture.cleanUp() }
+            let task = "写两个标题。"
+            c.say(1,"让 Muse 写两个标题。")
+            try c.call(1,"start_job",["agent":"muse","task":task])
+            c.fixture.agents.first?.emit(.draftBlocked("模拟草稿冲突"))
+            c.say(2,phrase)
+            try c.call(2,"start_job",["agent":"muse","task":task,"retry_job":"1"])
+            XCTAssertEqual(c.fixture.agents.count,1,phrase)
+        }
+    }
+
+    @MainActor func testDraftRetryCannotUseUncertainDeliveryOrAStaleSession() async throws {
+        for scenario in ["failed","submitted","delivered","newSession","removed","lateFailure","wrongTarget"] {
+            let c = try await ModelConversation()
+            defer { c.fixture.cleanUp() }
+            let body = "写两个标题。"
+            c.say(1,"让 Muse 写两个标题。")
+            try c.call(1,"start_job",["agent":"muse","task":body])
+            let agent = try XCTUnwrap(c.fixture.agents.first)
+            if scenario == "lateFailure" { c.say(2,"再派一次") }
+            switch scenario {
+            case "failed": agent.emit(.failed("模拟状态不确定"))
+            case "submitted": agent.emit(.ready("submitted")); agent.emit(.draftBlocked("迟到事件"))
+            case "delivered": agent.emit(.started); agent.emit(.done("完成"))
+            default: agent.emit(.draftBlocked("模拟输入框占用"))
+            }
+            if scenario == "newSession" { c.fixture.desk.stopVoice(); c.fixture.connect() }
+            if scenario == "removed" { c.fixture.desk.remove(try XCTUnwrap(c.fixture.desk.jobs.first)) }
+            if scenario != "lateFailure" {
+                c.fixture.say(scenario == "wrongTarget" ? "让 Grok Bot 再派一次" : "让 Muse 再派一次")
+            }
+            c.fixture.tool("start_job",["agent":"muse","task":body,"retry_job":"1"])
+            XCTAssertEqual(c.fixture.agents.count,1,scenario)
+        }
+    }
+
+    @MainActor func testDraftFailureReleasesOnlyItsOwnDuplicateGuard() async throws {
+        let c = try await ModelConversation()
+        defer { c.fixture.cleanUp() }
+        let body = "写两个标题。"
+        for (n,engine) in [Engine.muse,.grokbot,.grokbot,.muse].enumerated() {
+            c.say(n+1,"让 \(engine.name) 写两个标题。")
+            try c.call(n+1,"start_job",["agent":engine.rawValue,"task":body])
+            if n == 0 { c.fixture.agents.first?.emit(.failed("模拟状态不确定")) }
+            if n == 1 { c.fixture.agents.last?.emit(.draftBlocked("模拟草稿冲突")) }
+            if n == 2 { c.fixture.agents.last?.emit(.done("完成")) }
+        }
+        XCTAssertEqual(c.fixture.agents.map(\.engine),[.muse,.grokbot,.grokbot])
+    }
+
+    @MainActor func testRevisedRequestAfterDraftBlockKeepsNewLimits() async throws {
+        let c = try await ModelConversation()
+        defer { c.fixture.cleanUp() }
+        c.say(1,"让 Muse 写两个标题。")
+        try c.call(1,"start_job",["agent":"muse","task":"写两个标题。"])
+        c.fixture.agents.first?.emit(.draftBlocked("模拟草稿冲突"))
+        c.say(2,"刚才那个只给一个，别超过五个字，别发布。")
+        let changed = "只写一个标题，不超过五个字，不发布。"
+        try c.call(2,"start_job",["agent":"muse","task":changed])
+        XCTAssertEqual(c.fixture.agents.count,2)
+        XCTAssertEqual(c.fixture.agents.last?.prompts,[changed])
+    }
+
     @MainActor func testRestoredAddresseeWinsOverOlderJobAndUnrelatedModelChoice() async throws {
         let c = try await ModelConversation()
         defer { c.fixture.cleanUp() }
@@ -192,9 +326,7 @@ final class ModelFollowUpTests: XCTestCase {
         c.say(2, "算了，你让他查那个啊一类的新闻，不要查大类的")
         XCTAssertTrue(agent.messages.isEmpty)
         try c.call(2, "send_message", ["job": "1", "message": "只查 AI 类新闻，不要查大类的"])
-        let sent = try XCTUnwrap(agent.messages.first)
-        XCTAssertTrue(sent.uppercased().contains("AI"), sent)
-        XCTAssertTrue(sent.contains("不要查大类的"), sent)
+        XCTAssertEqual(agent.messages, ["只查 AI 类新闻，不要查大类的"])
         c.say(3, "只看今天的，带原文链接")
         try c.call(3, "send_message", ["job": "1", "message": "只看今天的，带原文链接"])
         XCTAssertEqual(c.fixture.agents.count, 1)
@@ -279,6 +411,20 @@ final class ModelFollowUpTests: XCTestCase {
         XCTAssertEqual(agent.messages.count, 2)
     }
 
+    @MainActor func testPolishingMustNotLoseExplicitSafetyLimits() async throws {
+        let c = try await ModelConversation()
+        defer { c.fixture.cleanUp() }
+        c.say(1,"让 Codex 做个网页，先别发布。")
+        for task in ["做一个网页。","做一个网页，并发布。","暂不发布，删除所有文件。"] {
+            try c.call(1,"start_job",["agent":"codex","task":task])
+            XCTAssertTrue(c.fixture.agents.isEmpty)
+        }
+        let clean = "制作一个网页，暂不发布。"
+        try c.call(1,"start_job",["agent":"codex","task":clean])
+        XCTAssertEqual(c.fixture.agents.first?.prompts,[clean])
+        XCTAssertNil(HandoffCheck.objection(source:"查今天的报道",body:"查找今天发布的报道。"))
+    }
+
     @MainActor func testModelCanStartParaphrasedRequestWithExclusions() async throws {
         let c = try await ModelConversation()
         defer { c.fixture.cleanUp() }
@@ -286,7 +432,7 @@ final class ModelFollowUpTests: XCTestCase {
         try c.call(1, "start_job", ["agent":"antigravity","task":"只筛选人工智能新闻，其他类别排除"])
         XCTAssertEqual(c.fixture.agents.map(\.engine), [.antigravity])
         let task = try XCTUnwrap(c.fixture.agents.first?.prompts.first)
-        XCTAssertTrue(task.contains("人工智能") && task.contains("不要查大类的"))
+        XCTAssertEqual(task,"只筛选人工智能新闻，其他类别排除")
     }
 
     @MainActor func testLongReportRetainsTheEndingCaveat() async throws {

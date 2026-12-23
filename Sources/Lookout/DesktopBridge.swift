@@ -14,6 +14,9 @@ import OSLog
         guard let appURL = DesktopChat.location(engine), DesktopChat.trusted else {
             throw DesktopFailure("请确认已安装应用并为语音监工开启辅助功能权限。")
         }
+        if engine == .grokbot && !CGPreflightPostEventAccess() {
+            throw DesktopFailure("未获得模拟按键权限。请在「设置 → 权限」检查辅助功能，未发送。")
+        }
         // Serialise only the brief window interaction. Both assistants can
         // work concurrently as soon as their own messages are delivered.
         for _ in 0..<120 where Self.preparing { try await Task.sleep(for:.milliseconds(125)) }
@@ -100,6 +103,7 @@ actor DesktopWindow {
         let heading:Element?
         let bot:String
         let buttons:[Element]
+        let generating:Bool
     }
     private var pid:pid_t = 0
     private var app:Element?
@@ -118,6 +122,8 @@ actor DesktopWindow {
     }
     func issue() -> DesktopFailure {
         switch step {
+        case .waitingForLink where emptyFillers:
+            return DesktopFailure("Grok Bot 没有填入任务。请清空主 Bot 输入框里残留的空白后重试。尚未发送。", draftBlocked:true)
         case .waitingForLink: return DesktopFailure("Grok Bot 没有填入任务，请打开主 Bot 对话，确认已登录并设置主 Bot。这次没有发送。")
         case .preview, .addingText: return DesktopFailure("Grok Bot 还停在添加消息的预览，未发送。请在原窗口核对这条消息。")
         case .waitingForFocus, .hidden: return DesktopFailure("发送时未能定位前台对话。请保持目标窗口在当前桌面，并核对草稿。这次没有发送。")
@@ -133,7 +139,9 @@ actor DesktopWindow {
     }
     private var baseline = Set<RowID>()
     private var activeTag:String?
-    private var lastReply:Element?
+    private var turn = DesktopTurn<RowID>()
+    private var lastReply:(row:Element, body:String)?
+    private var emptyFillers = false
     private var seenEcho = false
     private let changed = DesktopFailure("聊天窗口或对话已切换，已停止跟进。请在原应用核对结果。")
     private let draft = DesktopFailure("对话框中有草稿或无法核对输入内容，已保留原状。请处理后重试。")
@@ -165,7 +173,7 @@ actor DesktopWindow {
     }
     private func view(in window:Element) -> View? {
         var areas=[Element](), logs=[Element](), headings=[Element]()
-        var buttons=[Element]()
+        var buttons=[Element](), generating=false
         var nodes = 0, blocked = false
         func walk(_ item:Element, _ depth:Int, _ web:Bool) {
             guard !blocked, depth < 30, nodes < 900 else { blocked = true; return }
@@ -177,7 +185,16 @@ actor DesktopWindow {
                 return // do not enumerate pre-existing messages while discovering the UI
             }
             if web, type == "AXButton" {
-                if ["发送","发送消息","send","send message","send prompt"].contains(label(item).lowercased()) { buttons.append(item) }
+                let name = label(item).lowercased()
+                if ["发送","发送消息","send","send message","send prompt"].contains(name) { buttons.append(item) }
+                if ["stop generating","stop responding","stop streaming","stop response","stop","interrupt",
+                    "停止生成","停止回复","停止回答","停止输出","取消生成","停止","中断"].contains(name) {
+                    generating = true
+                }
+                if classes(item).contains("sand-prompt-send"),
+                   !["发起语音聊天","start voice chat","发送","发送消息","send","send prompt","send message","start voice mode"].contains(name) {
+                    generating = true
+                }
                 return
             }
             if web, type == "AXTextArea" { areas.append(item); return }
@@ -188,7 +205,7 @@ actor DesktopWindow {
         walk(window,0,false)
         guard !blocked, areas.count == 1, logs.count == 1 else { return nil }
         let heading = engine == .grokbot ? headings.first(where:{attr($0,"AXDOMIdentifier") as? String == "sand-conversation-heading"}) ?? headings.first : nil
-        return View(window:window,composer:areas[0],log:logs[0],heading:heading,bot:heading.map(label) ?? "",buttons:buttons)
+        return View(window:window,composer:areas[0],log:logs[0],heading:heading,bot:heading.map(label) ?? "",buttons:buttons,generating:generating)
     }
     private func rows(in view:View) -> [Element]? {
         func list(_ parent:Element) -> [Element]? {
@@ -207,8 +224,7 @@ actor DesktopWindow {
         return items
     }
     private func empty(_ item:Element) -> Bool {
-        guard let value = attr(item,"AXValue") as? String else { return false }
-        return value.trimmingCharacters(in:.newlines).isEmpty
+        DesktopComposer.blank(value(item))
     }
     private func value(_ item:Element) -> String? {
         guard let text = attr(item,"AXValue") as? String else { return nil }
@@ -225,12 +241,14 @@ actor DesktopWindow {
         }
         guard let view = view() else { return false }
         if let bound, !matches(bound,view) { throw changed }
-        if let lastReply, rows(in:view)?.contains(where:{same(lastReply,$0)}) != true { throw changed }
+        if view.generating { throw DesktopFailure("助手还在回复，尚未发送。请等当前回复结束后再试。") }
+        try verifyLastReply(in:view)
         guard let existing=value(view.composer) else { return false }
-        guard existing.isEmpty else {
+        guard DesktopComposer.blank(existing) else {
             mark(.draft)
-            throw DesktopFailure("\(engine.name) 输入框有 \(existing.count) 个字符。草稿已保留，未发送。请先移走草稿，再派一次。")
+            throw DesktopFailure("\(engine.name) 输入框有草稿，已保留，任务未发出。请先移走草稿，再说“重派刚才的任务”。", draftBlocked:true)
         }
+        emptyFillers = !existing.isEmpty
         acceptedPreview = false
         mark(engine == .grokbot ? .waitingForLink : .preparing)
         prepared = view; activeTag = nil; seenEcho = false
@@ -325,7 +343,12 @@ actor DesktopWindow {
         let enabled = current.buttons.filter { attr($0,"AXEnabled") as? Bool == true }
         guard current.buttons.isEmpty || enabled.count == 1 else {mark(.checkingSend);return false}
         guard let before = rows(in:current) else { mark(.checkingHistory); return false }
-        baseline = Set(before.map(RowID.init))
+        guard !current.generating else { throw DesktopFailure("助手正在回复另一条消息，已停止发送，请核对输入框。") }
+        try verifyLastReply(in:current)
+        // Ignore the persistent empty spacer at the bottom of Grok's
+        // virtual list. New bubbles appear *before* this row.
+        baseline = Set(before.filter { !spacer($0) }.map(RowID.init))
+        turn = DesktopTurn()
         guard attr(app,"AXFrontmost") as? Bool == true, inputMatches(current.composer, request),
               let lastFocus = attr(app,"AXFocusedUIElement"),CFEqual(lastFocus,current.composer) else {return false}
         try Task.checkCancellation()
@@ -339,6 +362,9 @@ actor DesktopWindow {
                 throw DesktopFailure("发送按钮没有回执，请在原窗口核对。本次未重发。")
             }
         } else {
+            guard CGPreflightPostEventAccess() else {
+                throw DesktopFailure("模拟按键未获允许，未提交。请核对输入框并在「设置 → 权限」检查辅助功能。")
+            }
             guard let down = CGEvent(keyboardEventSource:nil,virtualKey:36,keyDown:true),
                   let up = CGEvent(keyboardEventSource:nil,virtualKey:36,keyDown:false) else {
                 throw DesktopFailure("未能创建发送按键，未提交。")
@@ -350,23 +376,82 @@ actor DesktopWindow {
         return true
     }
 
-    private func text(_ node:Element) -> String {
-        var pieces=[String](), budget=512, chars=0
-        func visit(_ el:Element) {
-            guard budget > 0, chars < 90_000 else { return }
+    private func classes(_ el:Element) -> [String] { attr(el,"AXDOMClassList") as? [String] ?? [] }
+
+    private func spacer(_ el:Element) -> Bool {
+        guard engine == .grokbot else { return false }
+        let css = classes(el)
+        return css.contains("sand-virtual-transcript__row") && !css.contains("sand-transcript-row") && children(el).isEmpty
+    }
+
+    /// Only read the message body, never row descriptions, clocks or actions.
+    /// A change in the client's accessibility structure is not a reply.
+    private func read(_ row:Element, bot:String) -> DesktopRow {
+        var budget = 640, length = 0
+        var body = [String](), author:String?, actions = 0
+        var outgoing = false, incoming = false, busy = false, invalid = false, separator = false
+        let root = classes(row)
+        let museUser = engine == .muse && root.contains("bg-chat-user-bubble")
+        let museReply = engine == .muse && root.contains("flex") && root.contains("flex-col")
+        func visit(_ el:Element, _ inBody:Bool, _ inMessage:Bool, _ depth:Int) {
+            guard budget > 0, depth < 40, length < 90_000 else { invalid = true; return }
             budget -= 1
             let kind = role(el)
-            if kind == "AXStaticText" || kind == "AXText" {
-                if let value = attr(el,"AXValue") as? String, !value.isEmpty {
-                    pieces.append(value); chars += value.utf16.count
+            guard !kind.isEmpty else { invalid = true; return }
+            if ["AXButton","AXPopUpButton","AXMenuButton"].contains(kind) { actions += 1; return }
+            if ["AXMenu","AXTextArea","AXTextField"].contains(kind) { return }
+            if ["AXStaticText","AXText"].contains(kind) {
+                if let value=attr(el,"AXValue") as? String,!value.isEmpty {
+                    if inBody { body.append(value); length += value.utf16.count }
+                    else if inMessage && author == nil { author = value.trimmingCharacters(in:.whitespacesAndNewlines) }
                 }
                 return
             }
-            guard !["AXButton","AXTextArea","AXMenu","AXPopUpButton"].contains(kind) else { return }
-            for item in children(el) { visit(item) }
+            if attr(el,"AXSubrole") as? String == "AXTimeGroup" {
+                if classes(el).contains("sand-transcript-time-separator") { separator = true }
+                return
+            }
+            let css = classes(el)
+            if kind == "AXProgressIndicator" || attr(el,"AXElementBusy") as? Bool == true ||
+                css.contains("animate-pulse") || css.contains("animate-spin") { busy = true }
+            let message = inMessage || css.contains("sand-message")
+            let fromMe = (engine == .grokbot && message && css.contains("sand-message-content")) ||
+                (museUser && css.contains("whitespace-pre-wrap"))
+            let fromBot = engine == .grokbot && message && css.contains("sand-message-prose")
+            if fromMe { outgoing = true }
+            if fromBot { incoming = true }
+            for child in children(el) { visit(child,inBody || fromMe || fromBot,message,depth+1) }
         }
-        visit(node)
-        return pieces.joined(separator:"\n")
+        visit(row,museReply,false,0)
+        if invalid || (outgoing && incoming) { return .unknown }
+        if busy { return .pending }
+        let value = body.joined(separator:"\n").trimmingCharacters(in:.whitespacesAndNewlines)
+        if outgoing {
+            guard museUser || ["你","我","you","me"].contains(author?.lowercased() ?? "") else { return .unknown }
+            return value.isEmpty ? .pending : .sent(value)
+        }
+        if incoming {
+            guard !bot.isEmpty, author == bot else { return .unknown }
+            return value.isEmpty ? .pending : .reply(value)
+        }
+        if museReply {
+            // Muse renders its reply actions inside the answer row. Outgoing
+            // messages have their controls in separate, content-free rows.
+            return !value.isEmpty && actions >= 2 ? .reply(value) : .pending
+        }
+        if separator && !museUser { return .chrome }
+        if museUser || root.contains("sand-transcript-row") { return .unknown }
+        if root.contains("contents") && actions > 0 { return .chrome }
+        if spacer(row) { return .chrome }
+        if attr(row,"AXSubrole") as? String == "AXTimeGroup" { return .chrome }
+        return .unknown
+    }
+
+    private func verifyLastReply(in view:View) throws {
+        guard let lastReply else { return }
+        guard let rows = rows(in:view), let index = rows.lastIndex(where: { same(lastReply.row, $0) }),
+              read(rows[index],bot:view.bot) == .reply(lastReply.body),
+              rows.suffix(from:index+1).allSatisfy({read($0,bot:view.bot) == .chrome}) else { throw changed }
     }
 
     private func retainedCheck(_ original:View) -> DesktopBindingCheck {
@@ -402,24 +487,38 @@ actor DesktopWindow {
             return status
         }
         func hidden() -> DesktopUpdate {
+            turn.suspend()
             mark(.hidden)
             return DesktopUpdate(echoed:seenEcho,unavailable:true)
         }
         let status = try access()
         guard status != .unavailable, let items = rows(in:bound) else { return hidden() }
-        var result = DesktopUpdate.scan(request,rows:items,existed:{ baseline.contains(RowID(item:$0)) },text:text)
+        guard let current = view(in:bound.window) else { return hidden() }
+        guard matches(bound,current) else { throw changed }
+        // A virtualized list can discard its oldest rows. Never search old
+        // history or accept a reply after losing the exact outgoing bubble.
+        // The clients may load older rows at the start of the log. Only a
+        // suffix after the original tail can belong to this interaction.
+        let tail = items.lastIndex { baseline.contains(RowID(item:$0)) }
+        guard baseline.isEmpty || tail != nil else { throw changed }
+        let fresh = items.dropFirst((tail ?? -1) + 1)
+        guard fresh.count <= 32 else { throw changed }
+        let rows = fresh.map { (RowID(item:$0),read($0,bot:bound.bot)) }
         try Task.checkCancellation()
-        // A retained AX tree can be readable but frozen at its old rows.
-        // Without this turn's echo or answer, keep the hidden-window grace.
-        if status == .background && !result.update.echoed && result.reply == nil { return hidden() }
-        // A bot switch while reading a long response must not commit it, nor
-        // let that row become the destination of the next turn.
+        if status == .background && !rows.contains(where: { if case .sent = $0.1 { return true }; return false }) {
+            return hidden()
+        }
+        let result = try turn.observe(request,engine:engine,rows:rows,busy:current.generating,
+                                      now:ProcessInfo.processInfo.systemUptime)
+        try Task.checkCancellation()
         if result.reply != nil || (!seenEcho && result.update.echoed) {
             guard try access() != .unavailable else { return hidden() }
         }
         if result.update.echoed && !seenEcho { seenEcho = true; mark(.echoed) }
-        result.update.echoed = seenEcho
-        if let reply = result.reply { lastReply = reply; mark(.replied) }
+        if let reply = result.reply, let text = result.update.reply {
+            lastReply = (reply.item,text)
+            mark(.replied)
+        }
         return result.update
     }
 }

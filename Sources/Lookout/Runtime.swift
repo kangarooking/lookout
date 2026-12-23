@@ -52,6 +52,15 @@ enum Paths {
     static func makeFolder(_ url: URL) throws {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     }
+    /// Check a selected project without listing its contents or writing a probe file.
+    static func canUseWorkspace(_ path: String) -> Bool {
+        guard path.hasPrefix("/"), !path.utf8.contains(0), access(path, R_OK | X_OK) == 0 else { return false }
+        // A directory can pass the POSIX mode check but still be denied by macOS privacy settings.
+        let fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return false }
+        close(fd)
+        return true
+    }
     static func normalize(_ path: String) -> String {
         URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
     }
@@ -62,6 +71,30 @@ enum Paths {
 }
 
 enum Vault {
+    enum ReadFailure: LocalizedError, Equatable {
+        case missing
+        case unavailable(OSStatus)
+
+        var errorDescription: String? {
+            switch self {
+            case .missing:
+                return Vault.temporary ? "未收到有效的临时密钥，请重新启动应用。" : "未找到 MOSS API Key，请在「设置 → 语音」中保存。"
+            case .unavailable(errSecUserCanceled):
+                return "已取消读取钥匙串。请重试，在系统弹窗中核对「语音监工」后允许读取。"
+            case .unavailable(errSecAuthFailed):
+                return "钥匙串未授权读取 MOSS 密钥。请重试，在系统弹窗中核对应用并完成验证。"
+            case .unavailable(errSecInteractionNotAllowed), .unavailable(errSecInteractionRequired):
+                return "钥匙串需要验证。请解锁 Mac 和登录钥匙串，回到「语音监工」后重试。"
+            case .unavailable(errSecNotAvailable), .unavailable(errSecNoSuchKeychain):
+                return "钥匙串暂时不可用，请在「钥匙串访问」中检查登录钥匙串后重试。"
+            case .unavailable(errSecDecode):
+                return "无法解析钥匙串里的 MOSS 密钥，请在「设置 → 语音」中检查密钥。"
+            case .unavailable(let status):
+                return "无法读取钥匙串（\(status)），请检查登录钥匙串和应用访问权限后重试。"
+            }
+        }
+    }
+
     // Explicit, process-scoped sign-in for users who supply their own secret
     // from a password manager. Never accept key contents on the command line,
     // in the environment, from a regular file, or from an echoing terminal.
@@ -102,15 +135,24 @@ enum Vault {
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         return SecItemCopyMatching(q as CFDictionary,nil) == errSecSuccess
     }
-    static func load() -> String? {
-        if temporary { return launchKey }
+    static func read() -> Result<String, ReadFailure> {
+        if temporary { return launchKey.map { .success($0) } ?? .failure(.missing) }
         var q = query
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        let status = SecItemCopyMatching(q as CFDictionary, &out)
+        return decode(status: status, data: out as? Data)
     }
+    static func decode(status: OSStatus, data: Data?) -> Result<String, ReadFailure> {
+        if status == errSecItemNotFound { return .failure(.missing) }
+        guard status == errSecSuccess else { return .failure(.unavailable(status)) }
+        guard let data, let key = String(data: data, encoding: .utf8),
+              !key.isEmpty, !key.contains(where: { $0.isWhitespace || $0 == "\0" })
+        else { return .failure(.unavailable(errSecDecode)) }
+        return .success(key)
+    }
+    static func load() -> String? { try? read().get() }
     static func store(_ key: String) -> String? {
         guard !temporary else { return "临时密钥模式下不修改钥匙串。" }
         var status: OSStatus

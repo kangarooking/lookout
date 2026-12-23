@@ -74,9 +74,10 @@ final class MossTranscriptTests: XCTestCase {
         p.event("input.transcript.revised", ["turn": "3", "text": "让 Open Code � �" + body])
         let corrected = "让 Open Code " + body
         XCTAssertEqual(env.desk.voiceLog.last?.text, corrected)
-        try p.invoke("3", "start_job", ["agent": "opencode", "task": "只改 My  Docs/a+b.swift"])
+        let task = "只改 My  Docs/a+b.swift，暂不发布。"
+        try p.invoke("3", "start_job", ["agent": "opencode", "task": task])
         XCTAssertEqual(env.agents.last?.engine, .opencode)
-        XCTAssertEqual(env.agents.last?.prompts, [corrected])
+        XCTAssertEqual(env.agents.last?.prompts, [task])
     }
 
     func testRevisionCannotInventOrRedirectAnAssignment() {
@@ -273,7 +274,7 @@ extension MossTranscriptTests {
             try p.invoke("r","start_job",["agent":sample.agent.rawValue,"task":sample.revision])
             XCTAssertEqual(env.agents.map(\.engine),[sample.agent])
             let delivered = try XCTUnwrap(env.agents.first?.prompts.first)
-            XCTAssertTrue(delivered == sample.revision || delivered == "请让 \(sample.agent.name) " + sample.revision)
+            XCTAssertEqual(delivered,sample.revision)
         }
     }
 
@@ -357,7 +358,7 @@ extension MossTranscriptTests {
             XCTAssertEqual(env.agents.map(\.engine),[sample.agent])
             let expected = "请让 \(sample.agent.name) " + sample.revision
             XCTAssertEqual(env.desk.voiceLog.last(where: { $0.fromUser })?.text,expected)
-            XCTAssertEqual(env.agents.first?.prompts,[expected])
+            XCTAssertEqual(env.agents.first?.prompts,[sample.revision])
             XCTAssertEqual(p.sent.filter { ($0["item"] as? Object)?["call_id"] as? String == "slow" }.count,1)
         }
     }
@@ -406,15 +407,16 @@ extension MossTranscriptTests {
         defer { env.cleanUp() }
         let id = try await prepareRecheck(p,env)
         p.event("response.created", ["turn_id":"t2","run_id":"retry","client_event_id":id])
+        let task = "计算 37 加 26，只回复数字，不要做其他操作。"
         for run in ["r","retry","retry"] {
-            try p.invoke(run,"start_job",["agent":"muse","task":"不能替换用户原文"])
+            try p.invoke(run,"start_job",["agent":"muse","task":task])
         }
         XCTAssertEqual(env.agents.map(\.engine),[.muse])
-        XCTAssertEqual(env.agents.first?.prompts,[desktopReadings[0].revision])
+        XCTAssertEqual(env.agents.first?.prompts,[task])
     }
 
     @MainActor func testReviewCannotRedirectShareLoopOrRunAfterWithdrawal() async throws {
-        for scenario in ["wrong","noTool","new","withdraw","share","otherEvent","silence"] {
+        for scenario in ["wrong","noTool","new","withdraw","share","otherEvent","silence","redirect"] {
             let p = MossProbe(), env = try await p.transcriptFixture()
             defer { env.cleanUp() }
             let id = try await prepareRecheck(p,env)
@@ -428,6 +430,7 @@ extension MossTranscriptTests {
                 XCTAssertEqual(p.sent.filter { $0["action"] as? String == "response.create" }.count,1)
                 XCTAssertTrue(env.desk.dispatchHint?.contains("还没有提交任务") == true)
             case "wrong": try p.invoke("retry","start_job",["agent":"grokbot","task":"换一个人"])
+            case "redirect": try p.invoke("retry","start_job",["agent":"muse","task":"换成别的任务","retry_job":"3"])
             case "share": try p.invoke("retry","get_status",[:])
             case "new": p.completeSpeech("other","明天星期几？")
             case "withdraw": p.event("input.transcript.revised",["turn":"t","text":"不要派单了"])

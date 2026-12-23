@@ -224,7 +224,7 @@ struct JobView: View {
         HStack(spacing: 16) {
             if job.engine.desktop && job.phase.live {
                 Label(job.phase == .stopping ? "正在停止跟进，原应用中的任务可能继续运行。" :
-                        "请保留同一对话，权限请求在 \(job.engine.name) 内处理。收到带任务标记的回复后可继续追问。",
+                        "请保留同一对话，权限请求在 \(job.engine.name) 内处理。收到回复后可在原任务继续追问。",
                       systemImage: "macwindow")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Spacer()

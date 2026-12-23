@@ -6,7 +6,11 @@ import XCTest
     var requests = [DesktopRequest]()
     var next: (DesktopRequest) throws -> DesktopUpdate = { _ in DesktopUpdate() }
     var polls = 0
-    func submit(_ request: DesktopRequest) async throws { requests.append(request) }
+    var problem: DesktopFailure?
+    func submit(_ request: DesktopRequest) async throws {
+        if let problem { throw problem }
+        requests.append(request)
+    }
     func poll(_ request: DesktopRequest) async throws -> DesktopUpdate {
         polls += 1
         return try next(request)
@@ -14,14 +18,12 @@ import XCTest
 }
 
 final class DesktopChatTests: XCTestCase {
-    func testShortAnswersKeepMarkersAndGrokLinkStillFitsExactlyAtTheLimit() throws {
-        let text = "请计算 2 + 3，只回复数字。"
+    func testCleanMessageAndGrokLinkAtExactLimit() throws {
+        let text = "把示例排成表格，只回复表格。"
         let request = DesktopRequest(task:"000000",text:text)
-        let rule = "回复格式限制（如只写结果）只适用于两行标记之间的正文，两行标记必须保留。"
-        XCTAssertTrue(request.wire.contains(rule))
-        XCTAssertTrue(request.linkText.contains(rule))
-        XCTAssertNil(request.parse("5"))
-        XCTAssertEqual(request.parse("\(request.token)\n5\n\(request.end)"),.answer("5"))
+        XCTAssertEqual(request.wire,text)
+        XCTAssertEqual(request.linkText,text)
+        XCTAssertEqual(URLComponents(url:try XCTUnwrap(request.deepLink),resolvingAgainstBaseURL:false)?.queryItems?.first?.value,text)
         let max = text + String(repeating:"。",count:1000 - request.wire.utf16.count)
         let exact = DesktopRequest(task:"000000",text:max)
         XCTAssertEqual(exact.linkText.utf16.count,1000)
@@ -68,24 +70,46 @@ final class DesktopChatTests: XCTestCase {
         XCTAssertEqual(verify(true,true,"A","A"),.verified)
     }
 
-    func testReadbackSkipsPreviousRowsAndBindsTheExactNewReply() {
-        let first = DesktopRequest(task:"one",text:"上一轮",nonce:"00000001")
-        let current = DesktopRequest(task:"one",text:"这次",nonce:"00000002")
-        let old = "\(first.token)\n上一轮的回答\n\(first.end)"
-        let valid = "\(current.token)\n这次的回答\n\(current.end)"
-        let rows = [valid,old,current.wire,"\(current.token)\n未完成",valid]
-        var reads:[Int] = []
-        let scanned = DesktopUpdate.scan(current,rows:Array(rows.indices),existed:{ $0 == 0 },text:{
-            reads.append($0)
-            return rows[$0]
-        })
-        XCTAssertEqual(reads,[1,2,3,4])
-        XCTAssertTrue(scanned.update.echoed)
-        XCTAssertEqual(scanned.update.messages,[valid])
-        XCTAssertEqual(scanned.reply,4)
-        let stale = DesktopUpdate.scan(current,rows:[old],existed:{ _ in false },text:{ $0 })
-        XCTAssertFalse(stale.update.echoed)
-        XCTAssertNil(stale.reply)
+    func testReadbackRequiresExactEchoThenStableReply() throws {
+        let question = DesktopRequest(task:"A",text:"列出方案")
+        for engine in [Engine.grokbot,.muse] {
+            var turn = DesktopTurn<Int>()
+            let rows:[(Int,DesktopRow)] = [(1,.sent(question.wire)),(2,.chrome),(3,.reply("未写完"))]
+            XCTAssertThrowsError(try turn.observe(question,engine:engine,rows:[(1,.reply("旧回复"))],busy:false,now:0))
+            XCTAssertTrue(try turn.observe(question,engine:engine,rows:rows,busy:false,now:1).update.echoed)
+            XCTAssertNil(try turn.observe(question,engine:engine,rows:rows,busy:true,now:4).reply)
+            XCTAssertNil(try turn.observe(question,engine:engine,rows:rows,busy:false,now:5).reply)
+            let final = rows + [(4,DesktopRow.reply("完整回复"))]
+            XCTAssertNil(try turn.observe(question,engine:engine,rows:final,busy:false,now:8).reply)
+            turn.suspend()
+            XCTAssertNil(try turn.observe(question,engine:engine,rows:final,busy:false,now:13).reply)
+            let result = try turn.observe(question,engine:engine,rows:final,busy:false,now:16)
+            XCTAssertEqual(result.reply,4)
+            XCTAssertEqual(result.update.reply,"完整回复")
+        }
+    }
+
+    func testPartialStreamResetsClockAndUnrelatedRowsFailClosed() throws {
+        let q = DesktopRequest(task:"A",text:"问题")
+        typealias Rows = [(Int,DesktopRow)]
+        let open:Rows = [(1,.sent(q.wire))]
+        let final:Rows = open + [(2,.reply("完成"))]
+        var turn = DesktopTurn<Int>()
+        XCTAssertNil(try turn.observe(q,engine:.muse,rows:open+[(2,.reply("完"))],busy:false,now:1).reply)
+        XCTAssertNil(try turn.observe(q,engine:.muse,rows:final,busy:false,now:4).reply)
+        XCTAssertNil(try turn.observe(q,engine:.muse,rows:final+[(3,.pending)],busy:false,now:7).reply)
+        XCTAssertNil(try turn.observe(q,engine:.muse,rows:final,busy:false,now:11).reply)
+        let bad:[Rows] = [[],[(9,.sent(q.wire))],[(1,.sent("别的任务"))],[(2,.reply(q.wire))],
+                           final+[(3,.sent(q.wire))],final+[(3,.sent("用户的插话"))],final+[(3,.unknown)]]
+        for sample in bad {
+            XCTAssertThrowsError(try turn.observe(q,engine:.muse,rows:sample,busy:false,now:20))
+        }
+    }
+
+    func testDraftPolicyPreservesAllVisibleCharactersAndAttachments() {
+        for s in [""," ","\n","\u{00a0}","\u{200b}","\u{feff} \r\n"] { XCTAssertTrue(DesktopComposer.blank(s)) }
+        for s in ["。","a"," 🦘 ","\u{fffc}","\u{200b}字","输入消息","1"] { XCTAssertFalse(DesktopComposer.blank(s)) }
+        XCTAssertFalse(DesktopComposer.blank(nil))
     }
 
     func testHiddenWindowHasSeparateGraceAndOnlyOneProgressHint() throws {
@@ -124,7 +148,7 @@ final class DesktopChatTests: XCTestCase {
             try await waitUntil { local.polls > 1 }
             XCTAssertEqual(started,0)
             chat.start("重复")
-            local.next = { request in DesktopUpdate(messages:["\(request.token)\n42\n\(request.end)"]) }
+            local.next = { _ in DesktopUpdate(echoed:true,reply:"42") }
             try await waitUntil { replies.count == 1 }
             XCTAssertEqual(replies,["42"])
             XCTAssertEqual(started,1)
@@ -151,20 +175,6 @@ final class DesktopChatTests: XCTestCase {
         XCTAssertFalse(allowed(buttons:["取消","确认","允许"]))
         XCTAssertFalse(allowed(buttons:["取消","发送"]))
     }
-    func testReplyIsScopedAndEchoIsNeverAResult() {
-        let r = DesktopRequest(task:"task", text:"查新闻", nonce:"1234")
-        XCTAssertNil(r.parse(r.wire))
-        XCTAssertEqual(r.parse("Muse  \(r.token) 测试成功 \(r.end)  12:00"),.answer("测试成功"))
-        XCTAssertNil(r.parse("前缀\(r.token) 测试成功 \(r.end)"))
-        XCTAssertNil(r.parse("\(r.token) 测试成功 \(r.end)尾部"))
-        XCTAssertNil(r.parse("\(r.end) 顺序错误 \(r.token)"))
-        XCTAssertNil(r.parse("LK0000A\n外部消息\nLK0000Z"))
-        XCTAssertNil(r.parse("\(r.token)\n不完整"))
-        XCTAssertNil(r.parse("\(r.token)\n\(r.end)"))
-        XCTAssertNil(r.parse("\(r.token)\n正文\n\(r.questionToken)\n\(r.end)"))
-        XCTAssertEqual(r.parse("助手\r\n\(r.token)\r\n 第一行 \n第二行\n\(r.end)\n12:00"),.answer("第一行\n第二行"))
-        XCTAssertEqual(r.parse("\(r.questionToken)\n哪个城市？\n\(r.end)"),.question("哪个城市？"))
-    }
     func testPrimaryBotURLDoesNotAllowQueryInjection() throws {
         let r = DesktopRequest(task:"t",text:"中文🦘 +&id=other?x=#42%\nhttps://local.invalid/")
         let url = try XCTUnwrap(r.deepLink)
@@ -173,7 +183,8 @@ final class DesktopChatTests: XCTestCase {
         XCTAssertEqual(url.path,"/v1/prompt")
         XCTAssertEqual(URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems,[URLQueryItem(name:"text",value:r.linkText)])
         XCTAssertNil(url.fragment)
-        let long = String(repeating:"🦘",count:500)
+        XCTAssertNotNil(DesktopRequest(task:"t",text:String(repeating:"🦘",count:500)).deepLink)
+        let long = String(repeating:"🦘",count:501)
         XCTAssertNil(DesktopRequest(task:"t",text:long).deepLink)
         XCTAssertNotNil(DesktopRequest.problem(long,for:.grokbot))
         XCTAssertNil(DesktopRequest.problem(long,for:.muse))
@@ -184,38 +195,68 @@ final class DesktopChatTests: XCTestCase {
         for _ in 0..<200 where !ready() { try await Task.sleep(for:.milliseconds(5)) }
         XCTAssertTrue(ready())
     }
-    @MainActor func testOnlyMatchingQuestionCanContinueTheSameTask() async throws {
-        let local = LocalDesktop()
-        var question = "", answer = "", resolved = "", started = 0
-        local.next = { r in DesktopUpdate(messages:["\(r.questionToken)\n哪个城市？\n\(r.end)"]) }
-        let chat = DesktopChat(engine:.muse,transport:local,pollMS:5) { event in
-            switch event {
-            case .started: started += 1
-            case .pending(let p): question = p.id
-            case .resolved(let id): resolved = id
-            case .done(let value): answer = value
-            case .failed(let message): XCTFail(message)
-            default: break
+    @MainActor func testOrdinaryQuestionDoesNotBecomeAnApprovalAndFollowupContainsOnlyText() async throws {
+        for engine in [Engine.muse,.grokbot] {
+            let local = LocalDesktop()
+            var replies = [String]()
+            local.next = { _ in DesktopUpdate(reply:"尚未验证") }
+            let chat = DesktopChat(engine:engine,transport:local,pollMS:3) { event in
+                switch event {
+                case .pending: XCTFail("No structured approvals in desktop chats")
+                case .done(let value): replies.append(value)
+                case .failed(let message): XCTFail(message)
+                default: break
+                }
             }
+            defer { chat.close() }
+            chat.start("查天气")
+            try await waitUntil { local.polls > 1 }
+            XCTAssertTrue(replies.isEmpty)
+            local.next = { _ in DesktopUpdate(echoed:true,reply:"哪个城市？") }
+            try await waitUntil { replies.count == 1 }
+            chat.answer(id:"wrong",value:"允许")
+            XCTAssertEqual(local.requests.count,1)
+            local.next = { _ in DesktopUpdate(echoed:true,reply:"上海晴") }
+            chat.send("上海")
+            try await waitUntil { replies.count == 2 }
+            XCTAssertEqual(replies,["哪个城市？","上海晴"])
+            XCTAssertEqual(local.requests.map(\.wire),["查天气","上海"])
+            XCTAssertEqual(local.requests.first?.task,local.requests.last?.task)
+            XCTAssertNotEqual(local.requests.first?.tag,local.requests.last?.tag)
         }
-        defer { chat.close() }
-        chat.start("查天气")
-        try await waitUntil { !question.isEmpty }
-        chat.answer(id:"wrong",value:"广州")
-        chat.send("不应发送")
-        XCTAssertEqual(local.requests.count,1)
-        XCTAssertTrue(resolved.isEmpty)
-        local.next = { r in DesktopUpdate(echoed:true,messages:[r.wire,"\(r.token)\n上海晴\n\(r.end)"]) }
-        chat.answer(id:question,value:"上海")
-        try await waitUntil { !answer.isEmpty }
-        XCTAssertEqual(started,2)
-        XCTAssertEqual(resolved,question)
-        XCTAssertEqual(answer,"上海晴")
-        XCTAssertEqual(local.requests.count,2)
-        XCTAssertEqual(local.requests.first?.task,local.requests.last?.task)
-        XCTAssertNotEqual(local.requests.first?.tag,local.requests.last?.tag)
-        XCTAssertTrue(local.requests.last?.wire.contains("上海") == true)
     }
+
+    @MainActor func testComposerBlockThenSpokenRetryOnlySubmitsTheAssignment() async throws {
+        for engine in [Engine.muse,.grokbot] {
+            let env = try DeskFixture()
+            defer { env.cleanUp() }
+            let chat = LocalDesktop()
+            chat.problem = DesktopFailure("输入框有草稿", draftBlocked:true)
+            chat.next = { _ in DesktopUpdate(echoed:true,reply:"已整理") }
+            env.desk.sessionFactory = { target,_,emit in
+                DesktopChat(engine:target,transport:chat,pollMS:3,emit:emit)
+            }
+            env.desk.voice.onState?("正在聆听",true)
+            env.say("让 \(engine.name) 帮我把这周的例会整理下，嗯，就列三条，先别发邮件。")
+            let body = "整理本周例会的三条要点，不发送邮件。"
+            env.tool("start_job",["agent":engine.rawValue,"task":body])
+            try await waitUntil { env.desk.jobs.first?.phase == .failed }
+            XCTAssertTrue(chat.requests.isEmpty)
+            chat.problem = nil
+            env.say("那个已经处理好了，你把之前的再派一下。")
+            env.tool("start_job",["agent":engine.rawValue,"retry_job":"1","task":body])
+            try await waitUntil { env.desk.jobs.first?.phase == .done }
+            XCTAssertEqual(chat.requests.map(\.wire),[body])
+            let url = try XCTUnwrap(chat.requests.first?.deepLink)
+            XCTAssertEqual(URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?.first?.value,body)
+            XCTAssertEqual(env.desk.jobs.first?.result,"已整理")
+            env.say("再补充一下，让它用英文。")
+            env.tool("send_message",["job":"2","message":"请用英文整理。"])
+            try await waitUntil { chat.requests.count==2 }
+            XCTAssertEqual(chat.requests.map(\.wire),[body,"请用英文整理。"])
+        }
+    }
+
     @MainActor func testUnconfirmedSendIsNeverRetriedAndStopIgnoresLateResult() async throws {
         let local = LocalDesktop()
         var started = 0, stopped = 0, finished = 0
@@ -234,7 +275,7 @@ final class DesktopChatTests: XCTestCase {
         local.next = { _ in DesktopUpdate(echoed:true) }
         try await waitUntil { started > 0 }
         chat.interrupt()
-        local.next = { r in DesktopUpdate(messages:["\(r.token)\n迟到\n\(r.end)"]) }
+        local.next = { _ in DesktopUpdate(echoed:true,reply:"迟到") }
         chat.send("迟到的消息")
         try await Task.sleep(for:.milliseconds(25))
         XCTAssertEqual(local.requests.count,1)

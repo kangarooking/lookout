@@ -3,7 +3,7 @@ import AppKit
 
 struct ConfigView: View {
     private enum Page: String, CaseIterable {
-        case voice = "语音", sound = "声音", sharing = "共享", agents = "助手", pet = "桌宠"
+        case voice = "语音", sound = "声音", sharing = "共享", permissions = "权限", agents = "助手", pet = "桌宠"
     }
 
     @EnvironmentObject private var desk: Desk
@@ -44,7 +44,13 @@ struct ConfigView: View {
             switch page {
             case .voice: pane { voice }
             case .sound: VoiceSettings(style: desk.voiceStyle, live: desk.live)
-            case .sharing: pane { ShareSettings(share: desk.share, live: desk.live) }
+            case .sharing: pane {
+                VStack(alignment:.leading, spacing:10) {
+                    Button("检查共享权限…") { page = .permissions }
+                    ShareSettings(share: desk.share, live: desk.live)
+                }
+            }
+            case .permissions: pane { PermissionSettings() }
             case .agents: pane { agents }
             case .pet: pane { pet }
             }
@@ -71,8 +77,13 @@ struct ConfigView: View {
         .tint(.sea)
         .preferredColorScheme(light ? .light : .dark)
         .onAppear {
-            if desk.manageAgents { page = .agents }
+            if desk.managePermissions { page = .permissions }
+            else if desk.manageAgents { page = .agents }
             keyFocus = page == .voice && !desk.keyAvailable && !desk.sessionOn
+        }
+        .task { await desk.refreshNotificationAccess() }
+        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await desk.refreshNotificationAccess() }
         }
         .confirmationDialog("从本机钥匙串移除密钥？", isPresented: $remove) {
             Button("移除", role: .destructive) {
@@ -164,10 +175,15 @@ struct ConfigView: View {
                     note("任务需要答复、已结束或遇到错误时提醒你。")
                 }
                 Spacer()
-                Toggle("系统通知", isOn: Binding(get: { desk.notifications }, set: desk.setNotifications))
+                Toggle("系统通知", isOn: Binding(get: { desk.notifications && desk.notificationAccess == .allowed }, set: desk.setNotifications))
                     .labelsHidden().toggleStyle(.switch)
             }
-            if let notice = desk.notice, notice.contains("系统设置的通知") { note(notice) }
+            if desk.notificationAccess == .denied || desk.notice == MacPermission.notifications.guidance {
+                HStack {
+                    note(MacPermission.notifications.guidance)
+                    Button("前往设置") { MacPermission.notifications.openSettings() }
+                }
+            }
         }
     }
 
@@ -191,7 +207,7 @@ struct ConfigView: View {
                         .help("在系统设置的「隐私与安全性 → 辅助功能」中允许「语音监工」")
                 }
             }
-            note("全部助手最多同时处理 \(desk.configuration.maxParallelJobs) 项任务。每个桌面应用一次跟进一项，派活时可能切换窗口。请保持同一对话，收到带任务标记的回复后才确认结果。权限请求需要你在原应用处理。")
+            note("全部助手最多同时处理 \(desk.configuration.maxParallelJobs) 项任务。每个桌面应用一次跟进一项，派活时可能切换窗口。只发送任务正文，请保留原对话并等回复完成。权限请求需要你在原应用处理。")
             ForEach(Engine.allCases.filter(\.desktop)) { engine in
                 rule
                 desktopRow(engine)
